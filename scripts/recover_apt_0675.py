@@ -38,14 +38,20 @@ ALLOWED_PATHS = {
 }
 
 
-# Authenticate both publisher modules before importing either module.
-for relative, expected in (
-        ('scripts/prepare_apt_site.py', PREPARE_SHA256),
-        ('scripts/build_apt_repository.py', BUILDER_SHA256)):
-    path = ROOT / relative
-    if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-        raise ValueError('Pinned publisher module differs before import')
-import prepare_apt_site as site
+def verify_publisher_sources():
+    # Authenticate both frozen publisher modules before importing either.
+    for relative, expected in (
+            ('scripts/prepare_apt_site.py', PREPARE_SHA256),
+            ('scripts/build_apt_repository.py', BUILDER_SHA256)):
+        path = ROOT / relative
+        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise ValueError('Pinned publisher module differs before import')
+
+
+def load_publisher():
+    verify_publisher_sources()
+    import prepare_apt_site
+    return prepare_apt_site
 
 
 def digest(path):
@@ -382,6 +388,7 @@ def validate_all(api, git, golden, approval, approved_sha, ci_run_id):
 
 
 def verify_original_packages(packages, golden):
+    site = load_publisher()
     site.verify_packages(packages, '0.67.5')
     expected = {item['name']: item for item in golden['originalDebs']}
     require(len(expected) == 4, 'Four frozen original Debian identities required')
@@ -440,6 +447,7 @@ def recover(api, git, golden, approval, approved_sha, ci_run_id, output):
 
 
 def verify_baseline(repository, golden):
+    site = load_publisher()
     entries = golden['baseline']['entries']
     require(len(entries) == 168 and len({item['path'] for item in entries}) == 168,
             'Frozen original168 inventory invalid')
@@ -452,6 +460,7 @@ def verify_baseline(repository, golden):
 
 
 def prepare_site(api, git, golden, approval, approved_sha, ci_run_id, packages, output, home):
+    site = load_publisher()
     validate_all(api, git, golden, approval, approved_sha, ci_run_id)
     verify_original_packages(packages, golden)
     original_previous = site.previous_repository
@@ -489,6 +498,7 @@ def positive_argument(value):
 
 
 def main():
+    verify_publisher_sources()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=('validate', 'prepare-site'))
     parser.add_argument('--approval-file', type=Path, required=True)

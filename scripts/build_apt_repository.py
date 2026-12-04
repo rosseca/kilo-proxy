@@ -342,8 +342,37 @@ def verify_repository(directory, fingerprint, gnupg_home, include_manifest=False
     return (expected_version, previous_manifest) if include_manifest else expected_version
 
 
+def validate_retention_limit(retain_versions):
+    if retain_versions is not None and (type(retain_versions) is not int or retain_versions < 2):
+        raise ValueError('Retain at least two APT versions to keep the current and previous published packages')
+
+
+def version_sort_key(version):
+    stable, separator, prerelease = version.partition('~')
+    phase, _, serial = prerelease.partition('.')
+    return tuple(map(int, stable.split('.'))), phase or 'stable', int(serial) if separator else 0
+
+
+def retire_old_pool_versions(pool, retain_versions, version, previous_version):
+    packages_by_version = {}
+    for package in pool.glob('*.deb'):
+        package_version = package.name.split('_')[1]
+        packages_by_version.setdefault(package_version, []).append(package)
+    versions = sorted(packages_by_version, key=version_sort_key, reverse=True)
+    kept = versions[:retain_versions]
+    if versions[0] != version or (previous_version is not None and previous_version not in kept):
+        raise ValueError('APT retention must keep the new and previous published versions')
+    retired = versions[retain_versions:]
+    for old_version in retired:
+        for package in packages_by_version[old_version]:
+            package.unlink()
+    if retired:
+        print('APT pool versions omitted: ' + ', '.join(retired), flush=True)
+
+
 def build_repository(packages_directory, output, signing_key, gnupg_home, source_date_epoch=None,
-                     previous_repository=None):
+                     previous_repository=None, retain_versions=None):
+    validate_retention_limit(retain_versions)
     packages_directory, output = Path(packages_directory), Path(output)
     if packages_directory.is_symlink() or not packages_directory.is_dir():
         raise ValueError('A regular packages directory is required')
@@ -414,6 +443,10 @@ def build_repository(packages_directory, output, signing_key, gnupg_home, source
             records[identity] = fields
         if set(records) != {(package, architecture) for package in PACKAGES for architecture in ARCHITECTURES}:
             raise ValueError('Incomplete Debian package matrix')
+        # Retire packages only in the new staging directory, after authenticating
+        # history and enforcing same-version byte identity. Keep all by-hash indexes.
+        if retain_versions is not None:
+            retire_old_pool_versions(pool, retain_versions, version, previous_version)
         for suite in SUITES:
             root = stage / 'dists' / suite
             for architecture in ARCHITECTURES:
@@ -459,12 +492,15 @@ def main():
     parser.add_argument('--source-date-epoch', type=int)
     parser.add_argument('--previous-repository', type=Path,
                         help='Verified local repository whose immutable pool/by-hash files are retained')
+    parser.add_argument('--retain-versions', type=int,
+                        help='Keep this many recent package versions, including the new release (minimum 2)')
     args = parser.parse_args()
     if args.gnupg_home is None:
         parser.error('--gnupg-home or an explicit GNUPGHOME is required')
     try:
         version = build_repository(args.packages_directory, args.output, args.signing_key,
-                                   args.gnupg_home, args.source_date_epoch, args.previous_repository)
+                                   args.gnupg_home, args.source_date_epoch, args.previous_repository,
+                                   args.retain_versions)
         print(f'Verified signed APT repository for {version}: {args.output}')
     except (ValueError, OverflowError, OSError, subprocess.CalledProcessError) as error:
         print(f'APT repository failed: {error}', file=sys.stderr)

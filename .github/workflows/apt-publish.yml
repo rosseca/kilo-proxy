@@ -72,7 +72,7 @@ jobs:
           unset APT_PRIVATE_KEY
           bootstrap=()
           if [ "$APT_BOOTSTRAP" = 'true' ]; then bootstrap=(--allow-bootstrap); fi
-          python scripts/prepare_apt_site.py --packages-directory dist/debian --output dist/apt-site --signing-key "$APT_FINGERPRINT" --previous-url 'https://rosseca.github.io/kilo-proxy/apt' "${bootstrap[@]}"
+          python scripts/prepare_apt_site.py --packages-directory dist/debian --output dist/apt-site --signing-key "$APT_FINGERPRINT" --previous-url 'https://rosseca.github.io/kilo-proxy/apt' --retain-versions 12 "${bootstrap[@]}"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist/apt-site

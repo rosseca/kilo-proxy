@@ -334,7 +334,8 @@ def check_previous_version(previous, version):
         raise ValueError('Refusing to replace APT with an older release')
 
 
-def prepare(packages, output, fingerprint, home, previous_url, allow_bootstrap, epoch):
+def prepare(packages, output, fingerprint, home, previous_url, allow_bootstrap, epoch, retain_versions=None):
+    repository.validate_retention_limit(retain_versions)
     version = (ROOT / 'VERSION').read_text().strip()
     verify_packages(packages, version)
     if not re.fullmatch(r'(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})', fingerprint):
@@ -357,6 +358,8 @@ def prepare(packages, output, fingerprint, home, previous_url, allow_bootstrap, 
                    '--source-date-epoch', str(epoch)]
         if previous:
             command += ['--previous-repository', str(previous)]
+        if retain_versions is not None:
+            command += ['--retain-versions', str(retain_versions)]
         subprocess.run(command, check=True)
         apt = site / 'apt'
         # Snapshot excludes itself; its detached signature authenticates history
@@ -389,6 +392,8 @@ def main():
     parser.add_argument('--gnupg-home', type=Path, default=os.environ.get('GNUPGHOME'))
     parser.add_argument('--previous-url', required=True)
     parser.add_argument('--allow-bootstrap', action='store_true')
+    parser.add_argument('--retain-versions', type=int,
+                        help='Keep this many recent package versions, including the new release (minimum 2)')
     parser.add_argument('--source-date-epoch', type=int, default=None)
     args = parser.parse_args()
     if args.gnupg_home is None:
@@ -399,7 +404,8 @@ def main():
     if epoch < 0:
         parser.error('source-date-epoch must be nonnegative')
     prepare(args.packages_directory.resolve(), args.output.absolute(), args.signing_key,
-            Path(args.gnupg_home).resolve(), args.previous_url, args.allow_bootstrap, epoch)
+            Path(args.gnupg_home).resolve(), args.previous_url, args.allow_bootstrap, epoch,
+            args.retain_versions)
 
 
 if __name__ == '__main__':
