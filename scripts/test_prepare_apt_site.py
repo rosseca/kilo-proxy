@@ -242,7 +242,7 @@ class AptSiteIntegrationTests(unittest.TestCase):
             hashlib.sha256(path.read_bytes()).hexdigest() + '  ./' + path.name + '\n'
             for path in sorted(packages.glob('*.deb'))))
 
-    def publish_candidate(self, name, previous=None):
+    def publish_candidate(self, name, previous=None, retain_versions=None):
         def public_download(url, destination, maximum):
             if previous is None:
                 raise urllib.error.HTTPError(url, 404, 'Not found', {}, None)
@@ -262,7 +262,8 @@ class AptSiteIntegrationTests(unittest.TestCase):
         with patch.object(site, 'ROOT', self.source), patch.object(site, 'download', side_effect=public_download), \
                 patch.object(site.urllib.request, 'build_opener', return_value=opener):
             site.prepare(self.fixture.packages, output, self.identity, self.fixture.home,
-                         'https://example.invalid/apt', previous is None, 1700000000)
+                         'https://example.invalid/apt', previous is None, 1700000000,
+                         retain_versions=retain_versions)
         return output
 
     def test_real_site_bootstrap_and_authenticated_history_upgrade(self):
@@ -319,6 +320,26 @@ class AptSiteIntegrationTests(unittest.TestCase):
         self.assertEqual(len(list((initial / 'apt/pool').rglob('*.deb'))), 4)
         with tarfile.open(initial / 'apt/repository-state.tar.gz') as archive:
             self.assertFalse(any(name.startswith('pool') for name in archive.getnames()))
+
+    def test_next_publication_authenticates_the_reduced_pool(self):
+        self.write_candidate('1.2.3')
+        initial = self.publish_candidate('initial')
+        self.write_candidate('1.2.4')
+        before_retirement = self.publish_candidate('before-retirement', initial)
+        self.write_candidate('1.2.5')
+        reduced = self.publish_candidate('reduced', before_retirement, retain_versions=2)
+        self.assertEqual(len(self.pool_requests), 8)
+        self.assertFalse(any('1.2.3' in path.name for path in (reduced / 'apt/pool').rglob('*.deb')))
+
+        self.write_candidate('1.2.6')
+        successor = self.publish_candidate('successor', reduced, retain_versions=2)
+        self.assertEqual(len(self.pool_requests), 8)
+        self.assertFalse(any('1.2.3' in url for url in self.pool_requests))
+        self.assertEqual(site.repository.verify_repository(successor / 'apt', self.identity,
+                                                          self.fixture.home), '1.2.6')
+        manifest = self.retained_bytes(successor / 'apt')
+        self.assertEqual({name.split('_')[1] for name in manifest if name.startswith('pool/')},
+                         {'1.2.5', '1.2.6'})
 
     def test_v1_to_v2_to_v2_preserves_every_old_path_and_byte(self):
         self.write_candidate('1.2.3')

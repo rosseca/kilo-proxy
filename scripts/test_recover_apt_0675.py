@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+import prepare_apt_site as site
 import recover_apt_0675 as recovery
 
 
@@ -133,6 +134,9 @@ def publisher_fixture(golden):
 
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
+        publisher = patch.object(recovery, 'load_publisher', return_value=site)
+        publisher.start()
+        self.addCleanup(publisher.stop)
         self.temp = tempfile.TemporaryDirectory(prefix='apt-recovery-0675-tests-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -192,14 +196,20 @@ class RecoveryTests(unittest.TestCase):
                           if pair['job']['name'].startswith('build / ')})
         historical = self.root / 'frozen-0675-sources'
         (historical / 'scripts').mkdir(parents=True)
-        for name in ('prepare_apt_site.py', 'build_apt_repository.py'):
-            (historical / 'scripts' / name).write_bytes((recovery.ROOT / 'scripts' / name).read_bytes())
+        prepare = b'fixture frozen publisher\n'
+        builder = b'fixture frozen builder\n'
+        (historical / 'scripts/prepare_apt_site.py').write_bytes(prepare)
+        (historical / 'scripts/build_apt_repository.py').write_bytes(builder)
         (historical / 'VERSION').write_bytes(b'0.67.5\n')
         with patch.object(recovery, 'ROOT', historical):
-            recovery.validate_local_sources()
-            (historical / 'VERSION').write_bytes(b'0.67.6\n')
-            with self.assertRaisesRegex(ValueError, 'Recovery VERSION must remain 0.67.5'):
+            with self.assertRaisesRegex(ValueError, 'Publisher source changed'):
                 recovery.validate_local_sources()
+            with patch.multiple(recovery, PREPARE_SHA256=hashlib.sha256(prepare).hexdigest(),
+                                BUILDER_SHA256=hashlib.sha256(builder).hexdigest()):
+                recovery.validate_local_sources()
+                (historical / 'VERSION').write_bytes(b'0.67.6\n')
+                with self.assertRaisesRegex(ValueError, 'Recovery VERSION must remain 0.67.5'):
+                    recovery.validate_local_sources()
 
     def test_each_original_or_publisher_binding_mutation_is_rejected(self):
         r = recovery.ORIGINAL_RUN
@@ -358,13 +368,13 @@ class RecoveryTests(unittest.TestCase):
             return {}, {'package': 'kilo-proxy-' + kind, 'architecture': arch, 'version': '0.67.5'}
 
         with patch.object(recovery, 'CHECKSUM_MANIFEST', manifest), \
-                patch.object(recovery.site.repository, 'metadata', side_effect=metadata):
+                patch.object(site.repository, 'metadata', side_effect=metadata):
             recovery.extract_packages(archive, self.root / 'good', golden)
             for name, body in bodies.items():
                 self.assertEqual((self.root / 'good' / name).read_bytes(), body)
             for wrong in ({'package': 'kilo-proxy-desktop', 'architecture': 'amd64', 'version': '0.67.4'},
                           {'package': 'kilo-proxy-desktop', 'architecture': 'riscv64', 'version': '0.67.5'}):
-                with patch.object(recovery.site.repository, 'metadata', return_value=({}, wrong)), \
+                with patch.object(site.repository, 'metadata', return_value=({}, wrong)), \
                         self.assertRaises(ValueError):
                     recovery.extract_packages(archive, self.root / 'bad-dpkg', golden)
                 self.assertFalse((self.root / 'bad-dpkg').exists())
@@ -409,29 +419,29 @@ class RecoveryTests(unittest.TestCase):
     def test_prepare_requires_all168_before_build_and_after_build_and_restores_reader(self):
         packages = self.root / 'packages'
         previous = self.root / 'previous'
-        original_reader = recovery.site.previous_repository
+        original_reader = site.previous_repository
         for stage in ('before', 'after'):
             output = self.root / stage
             called = []
 
             def prepare(*args):
-                actual_previous = recovery.site.previous_repository()
+                actual_previous = site.previous_repository()
                 self.assertEqual(actual_previous, previous)
                 called.append('build')
                 (output / 'apt').mkdir(parents=True)
 
             with patch.object(recovery, 'validate_all'), patch.object(recovery, 'verify_original_packages'), \
-                    patch.object(recovery.site, 'previous_repository', return_value=previous) as reader, \
-                    patch.object(recovery.site, 'prepare', side_effect=prepare), \
+                    patch.object(site, 'previous_repository', return_value=previous) as reader, \
+                    patch.object(site, 'prepare', side_effect=prepare), \
                     patch.object(recovery, 'verify_baseline',
                                  side_effect=([ValueError('missing old path')] if stage == 'before' else
                                               [None, ValueError('changed old path')])), \
                     self.assertRaises(ValueError):
                 recovery.prepare_site(self.api, self.git, self.golden, self.approval, self.git.merge, 9001,
                                       packages, output, self.root)
-                self.assertIs(recovery.site.previous_repository, reader)
+                self.assertIs(site.previous_repository, reader)
             self.assertEqual(called, [] if stage == 'before' else ['build'])
-        self.assertIs(recovery.site.previous_repository, original_reader)
+        self.assertIs(site.previous_repository, original_reader)
 
     def test_publisher_module_hash_is_checked_before_any_import_side_effect(self):
         root = self.root / 'untrusted-checkout'

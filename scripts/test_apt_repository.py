@@ -188,10 +188,11 @@ class RepositoryIntegrationTests(unittest.TestCase):
                        check=True, capture_output=True)
         return path
 
-    def build(self, name='apt', previous=None):
+    def build(self, name='apt', previous=None, retain_versions=None):
         output = self.case / name
         version = apt.build_repository(self.packages, output, self.fingerprint, self.home,
-                                       source_date_epoch=1700000000, previous_repository=previous)
+                                       source_date_epoch=1700000000, previous_repository=previous,
+                                       retain_versions=retain_versions)
         self.assertEqual(version, apt.verify_repository(output, self.fingerprint, self.home))
         return output
 
@@ -248,6 +249,46 @@ class RepositoryIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'downgrade'):
             self.build('downgrade', previous=updated)
         self.assertFalse((self.case / 'downgrade').exists())
+
+    def test_retention_selects_complete_numeric_versions_and_preserves_history_indexes(self):
+        self.write_packages('0.69.9')
+        oldest = self.build('oldest')
+        self.write_packages('0.69.10')
+        previous = self.build('previous', previous=oldest)
+        previous_bytes = {path.relative_to(previous): path.read_bytes()
+                          for path in previous.rglob('*') if path.is_file()}
+
+        self.write_packages('0.69.11')
+        updated = self.build('updated', previous=previous, retain_versions=2)
+        self.assertEqual(
+            {path.name for path in (updated / 'pool').rglob('*.deb')},
+            {f'{package}_{version}_{architecture}.deb' for package in apt.PACKAGES
+             for version in ('0.69.10', '0.69.11') for architecture in apt.ARCHITECTURES},
+        )
+        carried = {path: data for path, data in previous_bytes.items()
+                   if 'by-hash' in path.parts or path.parts[0] == 'pool' and '_0.69.10_' in path.name}
+        for relative, data in carried.items():
+            with self.subTest(path=relative):
+                self.assertEqual((updated / relative).read_bytes(), data)
+        self.assertEqual({path.relative_to(previous): path.read_bytes()
+                          for path in previous.rglob('*') if path.is_file()}, previous_bytes)
+
+        evicted = previous / 'pool/main/k/kilo-proxy/kilo-proxy-desktop_0.69.9_amd64.deb'
+        evicted.write_bytes(b'tampered package slated for removal')
+        with self.assertRaisesRegex(ValueError, 'Retained repository file size or checksum mismatch'):
+            self.build('tampered', previous=previous, retain_versions=2)
+        self.assertFalse((self.case / 'tampered').exists())
+
+    def test_retention_rejects_replacing_or_downgrading_the_published_version(self):
+        previous = self.build('published')
+        self.write_package('kilo-proxy-desktop', 'amd64', '0.56.3', b'changed executable')
+        with self.assertRaisesRegex(ValueError, 'already published'):
+            self.build('replacement', previous=previous, retain_versions=2)
+        self.assertFalse((self.case / 'replacement').exists())
+        self.write_packages('0.56.2')
+        with self.assertRaisesRegex(ValueError, 'downgrade'):
+            self.build('older', previous=previous, retain_versions=2)
+        self.assertFalse((self.case / 'older').exists())
 
     def test_debian_mapped_prerelease_builds_for_ci_and_upgrades_to_stable(self):
         self.write_packages('0.56.4~beta.1')
