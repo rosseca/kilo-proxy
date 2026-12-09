@@ -258,9 +258,13 @@ func TestTerminalPowerShellProfileQueryDoesNotLoadProfiles(t *testing.T) {
 }
 
 func TestTerminalPowerShellFunctionsWithInstalledShell(t *testing.T) {
+	t.Parallel()
 	var shells []string
 	if path := os.Getenv("KILO_TEST_POWERSHELL_BINARY"); path != "" {
 		shells = append(shells, path)
+	}
+	if runtime.GOOS != "windows" && len(shells) == 0 {
+		t.Skip("PowerShell execution is covered on Windows; set KILO_TEST_POWERSHELL_BINARY to run here")
 	}
 	for _, name := range []string{"powershell.exe", "pwsh.exe", "pwsh"} {
 		if path, err := exec.LookPath(name); err == nil {

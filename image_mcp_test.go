@@ -92,6 +92,7 @@ func TestImageMCPLifecycleAndToolResult(t *testing.T) {
 }
 
 func TestImageMCPLargeTransparentOriginalReturnsBoundedPreview(t *testing.T) {
+	t.Parallel()
 	original := imagePreviewTestPNG(t, 1536, 1024)
 	if len(original) <= 4_500_000 {
 		t.Fatal("regression fixture must exceed the observed 4.5 MB request limit")

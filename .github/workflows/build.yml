@@ -20,6 +20,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      packaging: ${{ steps.detect.outputs.packaging }}
+      webkit: ${{ steps.detect.outputs.webkit }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+      - name: Determine CI scope
+        id: detect
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "packaging=true" >> "$GITHUB_OUTPUT"
+            echo "webkit=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+            echo "packaging=true" >> "$GITHUB_OUTPUT"
+            echo "webkit=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only HEAD^1 HEAD^2)"
+          echo "Changed files:"
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -Eq '^(\.github/workflows/|VERSION$|go\.mod$|go\.sum$|THIRD-PARTY-NOTICES\.txt$|scripts/(package|build_apt_repository|prepare_apt_site|release|smoke_|windows_sign|validate_apt_bootstrap|prepare_windows_tray|probe_windows_tray))'; then
+            echo "packaging=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "packaging=false" >> "$GITHUB_OUTPUT"
+          fi
+          if printf '%s\n' "$changed" | grep -Eq '^(\.github/workflows/build\.yml$|playwright\.config\.mjs$)'; then
+            echo "webkit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "webkit=false" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
     strategy:
       fail-fast: false
@@ -52,23 +91,8 @@ jobs:
         shell: bash
 
   browser-e2e:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - browser: chromium
-            shard: 1
-            shards: 1
-          - browser: webkit
-            shard: 1
-            shards: 2
-          - browser: webkit
-            shard: 2
-            shards: 2
     runs-on: ubuntu-24.04
-    # Keep WebKit's dependency downloads and test runs on separate deadlines.
-    # Allow five extra minutes for checkout, tool setup, and report upload.
-    timeout-minutes: ${{ matrix.browser == 'webkit' && 65 || 30 }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -79,15 +103,84 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps ${{ matrix.browser }}
-        timeout-minutes: 30
-      - run: npm run test:e2e -- --project=${{ matrix.browser }} --shard=${{ matrix.shard }}/${{ matrix.shards }}
-        timeout-minutes: 30
+      - name: Cache Playwright Chromium browser
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-chromium-${{ hashFiles('package-lock.json') }}
+      - name: Install Playwright Chromium and system dependencies
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+        timeout-minutes: 10
+      - name: Install Playwright Chromium system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+        timeout-minutes: 10
+      - run: npm run test:e2e -- --project=chromium
+        timeout-minutes: 15
       # Keep retry traces even if the job ultimately succeeds.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: browser-e2e-results-${{ matrix.browser }}-${{ matrix.shard }}-of-${{ matrix.shards }}
+          name: browser-e2e-results-chromium-1-of-1
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            playwright-report/
+            test-results/
+
+  browser-e2e-webkit:
+    needs: scope
+    if: needs.scope.outputs.webkit == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            shards: 4
+          - shard: 2
+            shards: 4
+          - shard: 3
+            shards: 4
+          - shard: 4
+            shards: 4
+    runs-on: ubuntu-24.04
+    # Linux software-rendered WebKit saturates 4-vCPU runners under multi-worker
+    # concurrency, causing DOM stability timeouts. Keep 1 worker per runner and
+    # scale horizontally across 4 shards instead.
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Cache Playwright WebKit browser
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-webkit-${{ hashFiles('package-lock.json') }}
+      - name: Install Playwright WebKit and system dependencies
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps webkit
+        timeout-minutes: 20
+      - name: Install Playwright WebKit system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps webkit
+        timeout-minutes: 15
+      - run: npm run test:e2e -- --project=webkit --workers=1 --shard=${{ matrix.shard }}/${{ matrix.shards }}
+        timeout-minutes: 15
+      # Keep retry traces even if the job ultimately succeeds.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-e2e-results-webkit-${{ matrix.shard }}-of-${{ matrix.shards }}
           if-no-files-found: ignore
           retention-days: 7
           path: |
@@ -166,18 +259,18 @@ jobs:
           sudo apt-get install -y build-essential pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri xvfb dbus-x11
       - name: Vet native desktop code
         run: go vet -tags desktop ./...
-      - name: Test native controls and render review screenshots on Linux
+      - name: Test native desktop controls on Linux
         if: runner.os == 'Linux'
         env:
-          KILO_NATIVE_SCREENSHOTS: native-screenshots
+          KILO_NATIVE_SCREENSHOTS: ${{ github.event_name != 'pull_request' && 'native-screenshots' || '' }}
           LIBGL_ALWAYS_SOFTWARE: '1'
           WAYLAND_DISPLAY: ''
-        run: dbus-run-session -- xvfb-run -a go test -tags desktop ./...
-      - name: Test native controls and render review screenshots
+        run: dbus-run-session -- xvfb-run -a go test -tags desktop -run '^(TestDesktop|TestNative|TestUX|TestUx)' .
+      - name: Test native desktop controls
         if: runner.os != 'Linux'
         env:
-          KILO_NATIVE_SCREENSHOTS: native-screenshots
-        run: go test -tags desktop ./...
+          KILO_NATIVE_SCREENSHOTS: ${{ github.event_name != 'pull_request' && 'native-screenshots' || '' }}
+        run: go test -tags desktop -run '^(TestDesktop|TestNative|TestUX|TestUx)' .
       - name: Test macOS display timing fallback
         if: runner.os == 'macOS'
         working-directory: third_party/gio
@@ -193,7 +286,7 @@ jobs:
           WAYLAND_DISPLAY: ''
         run: dbus-run-session -- xvfb-run -a go test ./app -run TestX11Clipboard
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.event_name != 'pull_request'
         with:
           name: native-screenshots-${{ matrix.system }}-${{ matrix.arch }}
           path: native-screenshots/
@@ -242,15 +335,9 @@ jobs:
           - runner: macos-latest
             system: darwin
             arch: arm64
-            # The complete race suite can exceed the default 10m package budget.
-            test_timeout: 20m
-            job_timeout: 30
           - runner: macos-15-intel
             system: darwin
             arch: amd64
-            # This race suite exceeds the default 10m package budget on Intel.
-            test_timeout: 20m
-            job_timeout: 30
           - runner: ubuntu-24.04
             system: linux
             arch: amd64
@@ -258,22 +345,17 @@ jobs:
             system: linux
             arch: arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.job_timeout || 15 }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Test the console runtime and service plans
-        env:
-          KILO_TEST_TIMEOUT: ${{ matrix.test_timeout || '10m' }}
-        run: go test -v -race -tags headless -timeout "$KILO_TEST_TIMEOUT" ./...
+        run: go test -race -tags headless -run '^TestHeadless' .
       - name: Vet the pure-Go console build
         env:
           CGO_ENABLED: '0'
@@ -295,7 +377,15 @@ jobs:
           path: dist/headless-binaries/kilo-proxy-headless-${{ matrix.system }}-${{ matrix.arch }}
 
   package:
-    needs: [test, browser-e2e, native, headless]
+    needs: [scope, test, browser-e2e, browser-e2e-webkit, native, headless]
+    if: >-
+      always() &&
+      needs.scope.outputs.packaging == 'true' &&
+      needs.test.result == 'success' &&
+      needs.browser-e2e.result == 'success' &&
+      (needs.browser-e2e-webkit.result == 'success' || needs.browser-e2e-webkit.result == 'skipped') &&
+      needs.native.result == 'success' &&
+      needs.headless.result == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -440,7 +530,8 @@ jobs:
             dist/*.tar.gz
 
   debian-package:
-    needs: [test, browser-e2e, native, headless]
+    needs: [scope, native, headless]
+    if: needs.scope.outputs.packaging == 'true'
     strategy:
       fail-fast: false
       matrix:

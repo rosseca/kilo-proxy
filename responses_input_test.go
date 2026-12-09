@@ -167,6 +167,7 @@ func TestResponsesInputSkipsOtherRoutesAndEncoding(t *testing.T) {
 }
 
 func TestResponsesInputUploadAndExpansionLimits(t *testing.T) {
+	t.Parallel()
 	item := delegationItem()
 	body, _ := json.Marshal(map[string]any{"input": []any{item}})
 	r := httptest.NewRequest("POST", "/v1/responses", bytes.NewReader(body))

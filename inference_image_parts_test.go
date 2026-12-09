@@ -56,10 +56,12 @@ func (l *inferenceTestLease) ExpiresAt() time.Time        { return time.Now().Ad
 func (l *inferenceTestLease) Close(context.Context) error { l.closed++; return nil }
 
 func TestImageURLBackendsAcrossInferenceAPIs(t *testing.T) {
+	t.Parallel()
 	original := responseUploadPNG(t, 1366, 1000, 4)
 	for _, mode := range []string{"cloudflare", "litterbox", "tailscale"} {
 		for _, path := range []string{"/v1/responses", "/v1/chat/completions", "/v1/messages"} {
 			t.Run(mode+path, func(t *testing.T) {
+				t.Parallel()
 				a := captureTestApp(t)
 				a.config.ImageTransport = imageTransportSettings{Mode: mode, Profile: "high", LitterboxTTL: "12h"}
 				lease := &inferenceTestLease{}
@@ -123,6 +125,7 @@ func TestImageURLBackendsAcrossInferenceAPIs(t *testing.T) {
 }
 
 func TestImageCompressionAcrossInferenceAPIs(t *testing.T) {
+	t.Parallel()
 	original := responseUploadPNG(t, 1366, 1000, 9)
 	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
 		r := httptest.NewRequest("POST", path, bytes.NewReader(inferenceImageBody(t, path, original, true)))
@@ -163,6 +166,7 @@ func TestInferenceImageTraversalExcludesArbitraryData(t *testing.T) {
 }
 
 func TestExternalImageUploadFailureNeverFallsBack(t *testing.T) {
+	t.Parallel()
 	a := testApp(t)
 	a.config.ImageTransport = imageTransportSettings{Mode: "cloudflare", Profile: "high"}
 	lease := &inferenceTestLease{fail: true}
@@ -177,6 +181,7 @@ func TestExternalImageUploadFailureNeverFallsBack(t *testing.T) {
 }
 
 func TestImageBackendFailureKeepsSanitizedStatus(t *testing.T) {
+	t.Parallel()
 	a := testApp(t)
 	a.config.ImageTransport = imageTransportSettings{Mode: "litterbox", Profile: "high"}
 	lease := &inferenceTestLease{uploadErr: imageUploadProblem(502, "Litterbox rejected the upload (HTTP 412). No inference was sent.")}
@@ -191,6 +196,7 @@ func TestImageBackendFailureKeepsSanitizedStatus(t *testing.T) {
 }
 
 func TestExternalImageUploadPlanSupportsMoreThanFiveAndRejectsBackground(t *testing.T) {
+	t.Parallel()
 	var images [][]byte
 	for i := range 6 {
 		images = append(images, responseUploadPNG(t, 1200, 950, i))

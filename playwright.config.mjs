@@ -3,10 +3,10 @@ import {defineConfig, devices} from '@playwright/test';
 export default defineConfig({
   testDir: './e2e',
   globalSetup: './e2e/global-setup.mjs',
-  fullyParallel: false,
+  fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
-  workers: 1,
+  workers: process.env.CI ? 4 : undefined,
   timeout: 60000,
   expect: {timeout: 10000},
   reporter: [['list'], ['html', {open: 'never'}]],
