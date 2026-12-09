@@ -460,6 +460,49 @@ func t3CodeRuntimeWebArchive(executable, platform string) (*t3CodeArchive, error
 	return archive, nil
 }
 
+// Electron can put fonts and 3D assets beside app.asar instead of inside it.
+// Only copy these public resources with the size and SHA-256 from the ASAR index.
+func readT3CodeUnpackedWebAsset(archive *t3CodeArchive, name string, entry t3CodeASAREntry) ([]byte, error) {
+	if path.Dir(name) != "assets" || !t3CodeRuntimeSafeAsset(name) ||
+		entry.Link != "" || entry.Offset != "" || entry.Size < 1 || entry.Size > t3CodeRuntimeFileLimit ||
+		entry.Integrity == nil || entry.Integrity.Algorithm != "SHA256" || !managedToolCatalogSHA256.MatchString(entry.Integrity.Hash) {
+		return nil, nilAssetError()
+	}
+	switch path.Ext(name) {
+	case ".otf", ".ttf", ".woff", ".woff2", ".glb":
+	default:
+		return nil, nilAssetError()
+	}
+	unpacked := archive.file.Name() + ".unpacked"
+	relative := filepath.FromSlash("apps/server/dist/client/" + name)
+	if !safeLaunchDir(filepath.Dir(filepath.Join(unpacked, relative)), filepath.Dir(unpacked)) {
+		return nil, nilAssetError()
+	}
+	root, err := os.OpenRoot(unpacked)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(relative)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != entry.Size {
+		return nil, nilAssetError()
+	}
+	file, err := root.Open(relative)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, nilAssetError()
+	}
+	data, err := io.ReadAll(io.LimitReader(file, entry.Size+1))
+	if err != nil || int64(len(data)) != entry.Size || openDesignHash(data) != entry.Integrity.Hash {
+		return nil, nilAssetError()
+	}
+	return data, nil
+}
+
 func t3CodeRuntimeWebFiles(archive *t3CodeArchive) (map[string][]byte, error) {
 	entry := archive.tree
 	for _, component := range []string{"apps", "server", "dist", "client"} {
@@ -494,7 +537,13 @@ func t3CodeRuntimeWebFiles(archive *t3CodeArchive) (map[string][]byte, error) {
 			if len(files) >= 4096 || child.Size > t3CodeRuntimeTotalLimit-size {
 				return errors.New("T3 Code web assets exceed the private runtime limit.")
 			}
-			data, err := archive.read("apps/server/dist/client/"+relative, t3CodeRuntimeFileLimit)
+			var data []byte
+			var err error
+			if child.Unpacked {
+				data, err = readT3CodeUnpackedWebAsset(archive, relative, child)
+			} else {
+				data, err = archive.read("apps/server/dist/client/"+relative, t3CodeRuntimeFileLimit)
+			}
 			if err != nil {
 				return nilAssetError()
 			}

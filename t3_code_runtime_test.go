@@ -282,6 +282,67 @@ func TestT3CodeRuntimeIntegrityAndReadOnlyOriginal(t *testing.T) {
 	}
 }
 
+func TestT3CodeRuntimeUnpackedWebAssets(t *testing.T) {
+	const entryPath = "apps/server/dist/client/assets/"
+	content := []byte("font fixture")
+	cases := []struct {
+		name, asset, algorithm, hash string
+		size                         int64
+		write                        bool
+		valid                        bool
+	}{
+		{"font", "font.woff2", "SHA256", openDesignHash(content), int64(len(content)), true, true},
+		{"3D model", "phone.glb", "SHA256", openDesignHash(content), int64(len(content)), true, true},
+		{"wrong digest", "font.woff2", "SHA256", strings.Repeat("0", 64), int64(len(content)), true, false},
+		{"wrong size", "font.woff2", "SHA256", openDesignHash(content), 1, true, false},
+		{"no digest", "font.woff2", "SHA256", "", int64(len(content)), true, false},
+		{"wrong hash algorithm", "font.woff2", "SHA512", openDesignHash(content), int64(len(content)), true, false},
+		{"missing asset", "font.woff2", "SHA256", openDesignHash(content), int64(len(content)), false, false},
+		{"script", "extra.js", "SHA256", openDesignHash(content), int64(len(content)), true, false},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			archivePath := filepath.Join(t.TempDir(), "app.asar")
+			writeT3CodeFixtureASAR(t, archivePath, map[string][]byte{
+				"apps/server/dist/client/index.html": []byte("<html></html>"),
+				entryPath + test.asset:               content,
+			})
+			archive, err := t3CodeOpenASAR(archivePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer archive.file.Close()
+			assets := archive.tree.Files["apps"].Files["server"].Files["dist"].Files["client"].Files["assets"].Files
+			assets[test.asset] = t3CodeASAREntry{
+				Size: test.size, Unpacked: true,
+				Integrity: &t3CodeASARIntegrity{Algorithm: test.algorithm, Hash: test.hash},
+			}
+			if test.write {
+				asset := filepath.Join(archivePath+".unpacked", filepath.FromSlash(entryPath+test.asset))
+				if err := os.MkdirAll(filepath.Dir(asset), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(asset, content, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			files, err := t3CodeRuntimeWebFiles(archive)
+			if !test.valid {
+				if err == nil {
+					t.Fatal("invalid unpacked asset accepted")
+				}
+				return
+			}
+			if err != nil || string(files["assets/"+test.asset]) != string(content) {
+				t.Fatal("verified unpacked asset missing", err)
+			}
+			if _, err := archive.read(entryPath+test.asset, t3CodeRuntimeFileLimit); err == nil {
+				t.Fatal("general package reader accepted an unpacked asset")
+			}
+		})
+	}
+}
+
 func TestT3CodeRuntimeAssetServerIsBoundedAndCloses(t *testing.T) {
 	_, _, record := t3CodeRuntimeSynthetic(t, runtime.GOOS)
 	assets, err := startT3CodeRuntimeAssets(record)
