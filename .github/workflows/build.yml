@@ -138,11 +138,18 @@ jobs:
       matrix:
         include:
           - shard: 1
-            shards: 2
+            shards: 4
           - shard: 2
-            shards: 2
+            shards: 4
+          - shard: 3
+            shards: 4
+          - shard: 4
+            shards: 4
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # Linux software-rendered WebKit saturates 4-vCPU runners under multi-worker
+    # concurrency, causing DOM stability timeouts. Keep 1 worker per runner and
+    # scale horizontally across 4 shards instead.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -162,12 +169,12 @@ jobs:
       - name: Install Playwright WebKit and system dependencies
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps webkit
-        timeout-minutes: 10
+        timeout-minutes: 20
       - name: Install Playwright WebKit system dependencies
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: npx playwright install-deps webkit
-        timeout-minutes: 10
-      - run: npm run test:e2e -- --project=webkit --shard=${{ matrix.shard }}/${{ matrix.shards }}
+        timeout-minutes: 15
+      - run: npm run test:e2e -- --project=webkit --workers=1 --shard=${{ matrix.shard }}/${{ matrix.shards }}
         timeout-minutes: 15
       # Keep retry traces even if the job ultimately succeeds.
       - uses: actions/upload-artifact@v4
