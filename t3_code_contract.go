@@ -250,6 +250,9 @@ func analyzeT3CodeInstallation(metadata t3CodePackageMetadata, desktop, server [
 	result.SupportedProviders, result.OpenCode2Supported = t3CodeOptionalProviderCapabilities(string(server))
 	result.OpenCodeKiloSupported = t3CodeOpenCodeKiloSupported(string(server))
 	result.MuseKiloSupported = t3CodeMuseKiloSupported(string(server))
+	if len(result.SupportedProviders) == 0 {
+		applyT3CodeAuditedCompactContract(&result, server)
+	}
 	seen := map[string]bool{}
 	for _, match := range t3CodePackagedClaudeSlug.FindAllSubmatch(server, -1) {
 		slug := string(match[1])
@@ -262,6 +265,30 @@ func analyzeT3CodeInstallation(metadata t3CodePackageMetadata, desktop, server [
 	result.ClaudeCatalogSlugs = t3CodeBundledClaudeSlugs(server)
 	result.SourceDigest = digest
 	return result, nil
+}
+
+// Stable 0.1.15 minifies the live provider registry, driver factories and
+// imported environment merger. The published macOS and Linux packages have
+// identical server sources. Inspecting all bundled chunks confirms isolated
+// discovery and session environments for OpenCode 1 and 2, and isolated
+// discovery, sessions and text generation for Muse. Bind this result to those
+// sources, including imported helpers, since version or labels alone cannot
+// attest isolation for another compact build.
+func applyT3CodeAuditedCompactContract(installation *t3CodeInstallation, server []byte) {
+	const auditedServer = "7579817daded62204e59654340925518443d0a3967367645565c001a7390dfed"
+	if openDesignHash(server) != auditedServer {
+		return
+	}
+	for _, provider := range t3CodeOptionalProviders {
+		switch provider.ID {
+		case "cursor", "opencode", "antigravity", "muse", "pi":
+			installation.SupportedProviders = append(installation.SupportedProviders, provider)
+		}
+	}
+	installation.SupportedProviders = append(installation.SupportedProviders, t3CodeKiloACPSupport)
+	installation.OpenCode2Supported = true
+	installation.OpenCodeKiloSupported = true
+	installation.MuseKiloSupported = true
 }
 
 // A provider name alone is not a capability: older bundles can contain UI

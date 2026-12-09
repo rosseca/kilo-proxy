@@ -73,11 +73,17 @@ func resolveT3CodeCandidates(candidates []string) (string, error) {
 }
 
 type t3CodeASAREntry struct {
-	Files    map[string]t3CodeASAREntry `json:"files"`
-	Size     int64                      `json:"size"`
-	Offset   string                     `json:"offset"`
-	Unpacked bool                       `json:"unpacked"`
-	Link     string                     `json:"link"`
+	Files     map[string]t3CodeASAREntry `json:"files"`
+	Size      int64                      `json:"size"`
+	Offset    string                     `json:"offset"`
+	Unpacked  bool                       `json:"unpacked"`
+	Link      string                     `json:"link"`
+	Integrity *t3CodeASARIntegrity       `json:"integrity,omitempty"`
+}
+
+type t3CodeASARIntegrity struct {
+	Algorithm string `json:"algorithm"`
+	Hash      string `json:"hash"`
 }
 
 // Inspect metadata without executing Electron or a CLI. Only the root package
