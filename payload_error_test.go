@@ -15,8 +15,10 @@ import (
 )
 
 func TestPayloadErrorProxyPreservesLargeRequestAndOriginalTrace(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"text", "image"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			part := map[string]any{"type": "input_text", "text": strings.Repeat("x", 5<<20)}
 			if kind == "image" {
 				part = map[string]any{"type": "input_image", "image_url": "data:image/png;base64," + strings.Repeat("a", 5<<20)}

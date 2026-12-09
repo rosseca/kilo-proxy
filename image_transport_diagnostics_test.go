@@ -226,10 +226,12 @@ func TestImageTransportDiagnosticsBoundedAndConcurrent(t *testing.T) {
 }
 
 func TestImageTransportDiagnosticsInferenceLifecycle(t *testing.T) {
+	t.Parallel()
 	raw := responseUploadPNG(t, 1366, 1000, 1)
 	body := responseUploadBody(t, [][]byte{raw}, false, 0)
 	for _, enabled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "disabled", true: "enabled"}[enabled], func(t *testing.T) {
+			t.Parallel()
 			a := testApp(t)
 			if enabled {
 				if w := adminRequest(a, "activity/config", `{"enabled":true}`); w.Code != 200 {

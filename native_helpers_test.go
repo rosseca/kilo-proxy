@@ -299,12 +299,20 @@ func TestNativeUnixCommandsQuoteArgumentsAndScopeEnvironment(t *testing.T) {
 }
 
 func TestNativePowerShellCommandsQuoteAndRestoreEnvironment(t *testing.T) {
-	powershell, err := exec.LookPath("pwsh")
-	if err != nil && runtime.GOOS == "windows" {
-		powershell, err = exec.LookPath("powershell")
-	}
-	if err != nil {
-		t.Skip("PowerShell execution is covered on Windows")
+	t.Parallel()
+	var err error
+	powershell := os.Getenv("KILO_TEST_POWERSHELL_BINARY")
+	if powershell == "" {
+		if runtime.GOOS != "windows" {
+			t.Skip("PowerShell execution is covered on Windows; set KILO_TEST_POWERSHELL_BINARY to run here")
+		}
+		powershell, err = exec.LookPath("pwsh")
+		if err != nil {
+			powershell, err = exec.LookPath("powershell")
+		}
+		if err != nil {
+			t.Skip("PowerShell execution is covered on Windows")
+		}
 	}
 	root := t.TempDir()
 	for _, profile := range []string{".codex-kilo-desktop", ".codex-kilo-cli", ".claude-kilo"} {

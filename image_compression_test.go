@@ -19,26 +19,51 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+)
+
+type compressionTestPNGKey struct {
+	width, height int
+	noise, alpha  bool
+}
+
+var (
+	compressionTestPNGMu    sync.Mutex
+	compressionTestPNGCache = map[compressionTestPNGKey][]byte{}
 )
 
 func compressionTestPNG(t *testing.T, width, height int, noise, alpha bool) []byte {
 	t.Helper()
+	key := compressionTestPNGKey{width: width, height: height, noise: noise, alpha: alpha}
+	compressionTestPNGMu.Lock()
+	cached := compressionTestPNGCache[key]
+	compressionTestPNGMu.Unlock()
+	if cached != nil {
+		return bytes.Clone(cached)
+	}
 	img := image.NewNRGBA(image.Rect(0, 0, width, height))
+	pix := img.Pix
 	state := uint32(17)
 	for y := range height {
+		row := y * img.Stride
+		gy := byte(y)
 		for x := range width {
 			state ^= state << 13
 			state ^= state >> 17
 			state ^= state << 5
-			pixel := color.NRGBA{R: byte(x), G: byte(y), B: 93, A: 255}
+			r, g, b, a := byte(x), gy, byte(93), byte(255)
 			if noise {
-				pixel.R, pixel.G, pixel.B = byte(state), byte(state>>8), byte(state>>16)
+				r, g, b = byte(state), byte(state>>8), byte(state>>16)
 			}
 			if alpha {
-				pixel.A = 40 + byte(state>>24)%180
+				a = 40 + byte(state>>24)%180
 			}
-			img.SetNRGBA(x, y, pixel)
+			off := row + x*4
+			pix[off] = r
+			pix[off+1] = g
+			pix[off+2] = b
+			pix[off+3] = a
 		}
 	}
 	var out bytes.Buffer
@@ -46,7 +71,11 @@ func compressionTestPNG(t *testing.T, width, height int, noise, alpha bool) []by
 	if err := encoder.Encode(&out, img); err != nil {
 		t.Fatal(err)
 	}
-	return out.Bytes()
+	encoded := out.Bytes()
+	compressionTestPNGMu.Lock()
+	compressionTestPNGCache[key] = encoded
+	compressionTestPNGMu.Unlock()
+	return bytes.Clone(encoded)
 }
 
 func compressionTestRequest(body []byte) *http.Request {
@@ -82,6 +111,7 @@ func compressionTestImage(t *testing.T, request *http.Request) ([]byte, string, 
 }
 
 func TestImageCompressionLosslessFirstPreservesAlphaPixelsAndOriginalFiles(t *testing.T) {
+	t.Parallel()
 	original := compressionTestPNG(t, 3200, 400, false, true)
 	path := filepath.Join(t.TempDir(), "original.png")
 	if err := os.WriteFile(path, original, 0600); err != nil {
@@ -147,6 +177,7 @@ func jpegFirstQuantizer(data []byte) byte {
 }
 
 func TestImageCompressionSelectedProfileDimensionsAndQuality(t *testing.T) {
+	t.Parallel()
 	original := compressionTestPNG(t, 3200, 400, true, false)
 	body := responseUploadBody(t, [][]byte{original}, false, 0)
 	for _, tt := range []struct {
@@ -156,6 +187,7 @@ func TestImageCompressionSelectedProfileDimensionsAndQuality(t *testing.T) {
 		quant   byte
 	}{{"high", 3072, 384, 3}, {"balanced", 2048, 256, 5}, {"small", 1280, 160, 8}} {
 		t.Run(tt.profile, func(t *testing.T) {
+			t.Parallel()
 			prepared, err := prepareCompressedResponseImages(compressionTestRequest(body), tt.profile)
 			if err != nil {
 				t.Fatal(err)
@@ -173,6 +205,7 @@ func TestImageCompressionSelectedProfileDimensionsAndQuality(t *testing.T) {
 }
 
 func TestImageCompressionProfilePreservesTransparency(t *testing.T) {
+	t.Parallel()
 	original := compressionTestPNG(t, 3600, 300, true, true)
 	prepared, err := prepareCompressedResponseImages(compressionTestRequest(responseUploadBody(t, [][]byte{original}, false, 0)), "small")
 	if err != nil {
@@ -190,6 +223,7 @@ func TestImageCompressionProfilePreservesTransparency(t *testing.T) {
 }
 
 func TestImageCompressionNoSilentFallbackOrPartialMutation(t *testing.T) {
+	t.Parallel()
 	original := compressionTestPNG(t, 3200, 400, true, false)
 	body := responseUploadBody(t, [][]byte{original}, false, imageUploadRequestBudget-450_000)
 	request := compressionTestRequest(body)
@@ -233,6 +267,7 @@ func TestImageCompressionBypassesSmallAndUnsupportedRequestsExactly(t *testing.T
 }
 
 func TestImageCompressionOnlyVisitsTypedInlineImages(t *testing.T) {
+	t.Parallel()
 	original := compressionTestPNG(t, 3200, 400, false, false)
 	url := "data:image/png;base64," + base64.StdEncoding.EncodeToString(original)
 	ignored := []any{
@@ -307,6 +342,7 @@ func TestImageCompressionRejectsInvalidAndOversizedDecodes(t *testing.T) {
 }
 
 func TestImageCompressionCancellationAndBodyLimit(t *testing.T) {
+	t.Parallel()
 	body := responseUploadBody(t, [][]byte{compressionTestPNG(t, 3200, 400, false, false)}, false, 0)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -331,6 +367,7 @@ func compressionTestPNGChunk(kind string, data []byte) []byte {
 }
 
 func TestImageCompressionPreservesOrientationAndPNGColorMetadata(t *testing.T) {
+	t.Parallel()
 	// TIFF orientation 6 (90 degrees clockwise), in its original byte order.
 	exif := []byte{'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0}
 	base := compressionTestPNG(t, 3200, 400, false, false)
@@ -369,6 +406,7 @@ func TestImageCompressionPreservesOrientationAndPNGColorMetadata(t *testing.T) {
 }
 
 func TestImageCompressionDoesNotFlattenAnimationOrReorientPNGAndWebP(t *testing.T) {
+	t.Parallel()
 	base := compressionTestPNG(t, 3200, 400, true, false)
 	for _, kind := range []string{"acTL", "eXIf"} {
 		chunk := compressionTestPNGChunk(kind, []byte{0, 0, 0, 2, 0, 0, 0, 0})

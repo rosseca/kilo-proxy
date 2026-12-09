@@ -74,6 +74,7 @@ func TestImagePreviewPreservesSmallPNGAndJPEG(t *testing.T) {
 }
 
 func TestImagePreviewBoundsEncodingAndDimensions(t *testing.T) {
+	t.Parallel()
 	var wide bytes.Buffer
 	if err := png.Encode(&wide, image.NewNRGBA(image.Rect(0, 0, 2048, 32))); err != nil {
 		t.Fatal(err)
@@ -92,6 +93,7 @@ func TestImagePreviewBoundsEncodingAndDimensions(t *testing.T) {
 		data []byte
 	}{{"wide but small PNG", wide.Bytes()}, {"noisy PNG within side limit", noisy}, {"large JPEG", jpg.Bytes()}} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			original := imagePreviewTestOriginal(t, tc.data)
 			preview, err := generatedImagePreview(original)
 			if err != nil {

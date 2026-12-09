@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
-	"image/color"
 	"image/png"
 	"io"
 	"net/http"
@@ -19,12 +18,32 @@ import (
 	"time"
 )
 
+var (
+	responseUploadPNGMu    sync.Mutex
+	responseUploadPNGCache = map[[3]int][]byte{}
+)
+
 func responseUploadPNG(t *testing.T, width, height, seed int) []byte {
 	t.Helper()
+	key := [3]int{width, height, seed}
+	responseUploadPNGMu.Lock()
+	cached := responseUploadPNGCache[key]
+	responseUploadPNGMu.Unlock()
+	if cached != nil {
+		return bytes.Clone(cached)
+	}
 	img := image.NewNRGBA(image.Rect(0, 0, width, height))
+	pix := img.Pix
+	bSeed := byte(seed)
 	for y := range height {
+		row := y * img.Stride
+		g := byte(y + seed)
 		for x := range width {
-			img.SetNRGBA(x, y, color.NRGBA{R: byte(x + seed), G: byte(y + seed), B: byte(seed), A: 255})
+			off := row + x*4
+			pix[off] = byte(x + seed)
+			pix[off+1] = g
+			pix[off+2] = bSeed
+			pix[off+3] = 255
 		}
 	}
 	var out bytes.Buffer
@@ -32,7 +51,11 @@ func responseUploadPNG(t *testing.T, width, height, seed int) []byte {
 	if err := encoder.Encode(&out, img); err != nil {
 		t.Fatal(err)
 	}
-	return out.Bytes()
+	encoded := out.Bytes()
+	responseUploadPNGMu.Lock()
+	responseUploadPNGCache[key] = encoded
+	responseUploadPNGMu.Unlock()
+	return bytes.Clone(encoded)
 }
 
 func responseUploadBody(t *testing.T, images [][]byte, tool bool, padding int) []byte {
@@ -57,6 +80,7 @@ func responseUploadBody(t *testing.T, images [][]byte, tool bool, padding int) [
 }
 
 func TestResponseImageUploadPlanKeepsOriginalsAndDeduplicates(t *testing.T) {
+	t.Parallel()
 	image := responseUploadPNG(t, 1366, 1000, 1)
 	for _, tool := range []bool{false, true} {
 		body := responseUploadBody(t, [][]byte{image, image, image, image}, tool, 0)
@@ -80,6 +104,7 @@ func TestResponseImageUploadPlanKeepsOriginalsAndDeduplicates(t *testing.T) {
 }
 
 func TestResponseImageUploadPlanUsesOnlyNeededImagesAndFailsBeforeUpload(t *testing.T) {
+	t.Parallel()
 	large := responseUploadPNG(t, 1366, 1000, 1)
 	small := responseUploadPNG(t, 16, 16, 2)
 	plan, err := planResponseImageUploads(responseUploadBody(t, [][]byte{large, small}, false, 0))
@@ -231,6 +256,7 @@ func (s *responseUploadStore) RoundTrip(r *http.Request) (*http.Response, error)
 }
 
 func TestResponseImageUploadProxyEndToEnd(t *testing.T) {
+	t.Parallel()
 	var originals [][]byte
 	for i := range 4 {
 		originals = append(originals, responseUploadPNG(t, 1366, 1000, i))
@@ -350,6 +376,7 @@ func TestResponseImageUploadsOffAndSmallRequestsDoNotContactStorage(t *testing.T
 }
 
 func TestResponseImageCompressionModeNeverContactsStorage(t *testing.T) {
+	t.Parallel()
 	a := testApp(t)
 	a.config.ImageTransport = imageTransportSettings{Mode: "compress", Profile: "high"}
 	a.attachmentClientFactory = func(_, _ string) *imageAttachmentClient {
@@ -381,6 +408,7 @@ func TestResponseImageCompressionModeNeverContactsStorage(t *testing.T) {
 }
 
 func TestResponseImageUploadFailuresCleanUpAndDoNotSendInference(t *testing.T) {
+	t.Parallel()
 	body := responseUploadBody(t, [][]byte{responseUploadPNG(t, 1366, 1000, 1)}, false, 0)
 	for _, failCleanup := range []bool{false, true} {
 		a := testApp(t)
@@ -413,6 +441,7 @@ func TestResponseImageUploadFailuresCleanUpAndDoNotSendInference(t *testing.T) {
 }
 
 func TestResponseImageUploadCleanupSurvivesCancellationAndSettingsChange(t *testing.T) {
+	t.Parallel()
 	a := testApp(t)
 	a.config.ImageTransport = imageTransportSettings{Mode: "upload", Profile: "high"}
 	store := newResponseUploadStore()
@@ -456,9 +485,11 @@ func TestActivityLateImageSecretsRedactAcrossTruncation(t *testing.T) {
 }
 
 func TestResponseImageUploadStreamingLifetime(t *testing.T) {
+	t.Parallel()
 	body := responseUploadBody(t, [][]byte{responseUploadPNG(t, 1366, 1000, 1)}, true, 0)
 	for _, cancelStream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cancel=%v", cancelStream), func(t *testing.T) {
+			t.Parallel()
 			a := captureTestApp(t)
 			a.config.ImageTransport = imageTransportSettings{Mode: "upload", Profile: "high"}
 			store := newResponseUploadStore()
@@ -529,6 +560,7 @@ func TestResponseImageUploadStreamingLifetime(t *testing.T) {
 }
 
 func TestResponseImageUploadQuitDrainsAndRejectsNewLeases(t *testing.T) {
+	t.Parallel()
 	a := testApp(t)
 	a.config.ImageTransport = imageTransportSettings{Mode: "upload", Profile: "high"}
 	store := newResponseUploadStore()
