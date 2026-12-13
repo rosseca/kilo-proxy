@@ -154,7 +154,11 @@ func buildCodexCatalog(models []nativeModelChoice, initial string, xcode bool) (
 			"use_responses_lite": false, "supports_parallel_tool_calls": false,
 			// Codex defers MCP tools behind client-side tool_search only when the catalog
 			// allows it; otherwise every MCP tool is sent inline on every request.
-			"supports_search_tool": m.Tools != nil && *m.Tools, "experimental_supported_tools": []string{},
+			// Gateway Tools describes ordinary function calling, not native
+			// Responses tool_search compatibility. Advertising it here hides
+			// MCP schemas behind discovery that fails on this route.
+			// Inline MCP schemas instead; the namespace bridge handles them.
+			"supports_search_tool": false, "experimental_supported_tools": []string{},
 			"truncation_policy": map[string]any{"mode": "tokens", "limit": 10000}, "input_modalities": modalities,
 		}
 		context, err := contextPolicyForChoice(choice)

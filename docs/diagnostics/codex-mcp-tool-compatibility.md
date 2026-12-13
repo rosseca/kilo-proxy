@@ -10,7 +10,13 @@
 ## Conclusion
 This route lacks working native deferred tool discovery and namespace interoperability. Atlassian OAuth/server tools are not the current blocker. Exact upstream component dropping native tool support has not been isolated beyond the Codex→Kilo route.
 
-## Durable fix location
+## Fix in this PR
+
+The current main branch already contains a collision-safe namespace bridge, response/SSE adaptation and history handling (`responses_namespace_bridge.go`). This PR reuses that implementation rather than adding a second adapter. It corrects both `buildCodexCatalog` and the web catalog generator: ordinary Gateway function-calling capability must not enable native Responses tool search. Generated catalogs now explicitly disable native tool search, so Codex supplies MCP schemas inline to the existing bridge. A regression test covers tool-capable, non-tool and unknown models.
+
+Existing installed catalogs must be regenerated through the normal profile setup after installing the updated proxy; this source change does not rewrite running clients or their existing catalogs. Restart the client after regenerating its profile.
+
+## Original proposed fix location
 Kilo proxy: provide capability-appropriate Codex catalog (`native_helpers.go`) and a request/response tool compatibility adapter wired into `proxy.go`. Flatten tool namespaces using a collision-safe per-request mapping; restore namespace on streamed and non-streamed returned calls. Disable native tool search only for routes without support, or implement its full protocol instead. Preserve tool choice, input/output IDs, schemas and validation. Add regression tests for duplicate names, fragmented SSE, multiple calls, and deferred loading.
 
 ## Reproduction procedure
@@ -28,6 +34,6 @@ The diagnostic adapter used a simple byte-chunk substitution and is deliberately
 
 ## Scope and limitations
 
-This is a diagnostic report, not an implementation or a production-ready fix. Native tool-search support was not traced inside the upstream gateway. The comparison identifies a working compatibility path, not proof that all providers or models have the same limitation. One MCP read operation succeeded; creating Jira tickets was not exercised by this experiment.
+The experiment below predates the catalog fix in this PR. The namespace adapter already exists in current main; only the catalog correction is new. Native tool-search support was not traced inside the upstream gateway. The comparison identifies a working compatibility path, not proof that all providers or models have the same limitation. One MCP read operation succeeded; creating Jira tickets was not exercised by this experiment.
 
 No global configuration/source modifications, Jira writes or mapping changes were made during the experiment. No credentials, customer data or full execution logs are included. The original local prototype and machine-specific paths are intentionally excluded.

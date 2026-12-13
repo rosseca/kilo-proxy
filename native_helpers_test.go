@@ -458,7 +458,7 @@ func TestNativeReasoningDefaultSelectorKeepsPublishedLevels(t *testing.T) {
 	}
 }
 
-func TestCodexCatalogSearchToolFollowsGatewayTools(t *testing.T) {
+func TestCodexCatalogDoesNotInferNativeSearchFromFunctionCalling(t *testing.T) {
 	yes, no := true, false
 	data, err := buildCodexCatalog([]nativeModelChoice{
 		{Model: modelInfo{ID: "deepseek/deepseek-v4.1-flash", Tools: &yes}},
@@ -478,7 +478,7 @@ func TestCodexCatalogSearchToolFollowsGatewayTools(t *testing.T) {
 	for _, model := range catalog.Models {
 		got[model["slug"].(string)] = model["supports_search_tool"]
 	}
-	want := map[string]any{"deepseek/deepseek-v4.1-flash": true, "vendor/no-tools": false, "vendor/unknown": false}
+	want := map[string]any{"deepseek/deepseek-v4.1-flash": false, "vendor/no-tools": false, "vendor/unknown": false}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("supports_search_tool = %v, want %v", got, want)
 	}
