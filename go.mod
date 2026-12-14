@@ -24,6 +24,7 @@ require (
 	gioui.org v0.10.2
 	github.com/danieljoos/wincred v1.2.3
 	github.com/godbus/dbus/v5 v5.2.2
+	github.com/tdewolff/parse/v2 v2.25.0
 	golang.org/x/sys v0.47.0
 )
 

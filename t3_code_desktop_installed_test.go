@@ -101,10 +101,12 @@ func TestT3CodeInstalledDesktop(t *testing.T) {
 	}()
 	installation, _ := inspectT3CodeInstallation(installed, runtime.GOOS)
 	uiName := "t3code"
-	if installation.ProtocolV2 {
+	if installation.MacConnectProfile {
+		uiName = "t3code-dev"
+	} else if installation.ProtocolV2 {
 		uiName = "t3code-v2"
 	}
-	uiPath := filepath.Join(paths.UIHome, "Library", "Application Support", uiName)
+	uiPath := filepath.Join(plan.Env["HOME"], "Library", "Application Support", uiName)
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		data, _ := readOpenDesignShimFile(filepath.Join(paths.Data, "userdata", "server-runtime.json"), 16<<10)

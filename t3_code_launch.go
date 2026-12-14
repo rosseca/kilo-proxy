@@ -322,6 +322,9 @@ func (a *app) applyT3CodeLaunch(plan *clientLaunchPlan, rt clientLaunchRuntime) 
 	}
 	a.t3CodeAssets = assets
 	plan.Env["VITE_DEV_SERVER_URL"] = assets.URL
+	if installation.macConnect(rt.platform) && t3CodeMacLoginHomeAllowed(rt.home, paths) {
+		plan.Env["HOME"] = rt.home
+	}
 	plan.Env["T3CODE_PORT"] = strconv.Itoa(assets.BackendPort)
 	plan.Env["T3CODE_HOST"] = "127.0.0.1"
 	go assets.closeOnQuit(a.quit)

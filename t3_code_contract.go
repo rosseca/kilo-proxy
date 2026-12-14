@@ -19,6 +19,7 @@ type t3CodeInstallation struct {
 	Version               string
 	SourceDigest          string
 	ProtocolV2            bool
+	MacConnectProfile     bool
 	ClaudeModelDefaults   bool
 	ClaudeBuiltins        []string
 	ClaudeCatalogSlugs    []string
@@ -116,20 +117,33 @@ func (a *t3CodeArchive) metadata() (t3CodePackageMetadata, error) {
 }
 
 func (a *t3CodeArchive) sources(prefix string, limit int64) ([]byte, error) {
+	return a.sourceModules(prefix, limit, nil)
+}
+
+// Preserve the real ASAR module boundaries for resolving imports. The joined
+// bytes used by the inspection cache and legacy checks stay unchanged.
+func (a *t3CodeArchive) sourceModules(prefix string, limit int64, modules map[string][]byte) ([]byte, error) {
 	entry := a.tree
 	for _, component := range strings.Split(strings.TrimSuffix(prefix, "/"), "/") {
 		entry = entry.Files[component]
 	}
 	names := []string{}
+	var size int64
 	// The desktop main and server entry bundles live directly in these folders;
 	// dependencies and web assets are neither executed nor inspected.
 	for name, entry := range entry.Files {
 		if entry.Files == nil && (strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".cjs") || strings.HasSuffix(name, ".mjs")) {
+			overhead := int64(len(name)) + 2
+			if entry.Size < 1 || entry.Size > limit-size-overhead {
+				return nil, errors.New("Invalid T3 Code package entry.")
+			}
+			size += overhead + entry.Size
 			names = append(names, name)
 		}
 	}
 	sort.Strings(names)
-	var result []byte
+	// Keep module views in the same bounded buffer as the digest input.
+	result := make([]byte, 0, size)
 	for _, name := range names {
 		data, err := a.read(prefix+name, limit-int64(len(result))-int64(len(name))-2)
 		if err != nil {
@@ -137,8 +151,14 @@ func (a *t3CodeArchive) sources(prefix string, limit int64) ([]byte, error) {
 		}
 		result = append(result, name...)
 		result = append(result, '\n')
+		start := len(result)
 		result = append(result, data...)
 		result = append(result, '\n')
+		if modules != nil {
+			// The parser borrows the trailing newline for its sentinel
+			// and restores it before returning.
+			modules[name] = result[start : len(result)-1 : len(result)]
+		}
 	}
 	if len(result) == 0 {
 		return nil, errors.New("Missing T3 Code desktop or server sources.")
@@ -209,7 +229,8 @@ func inspectT3CodeInstallationWithCache(executable, platform string, cache *t3Co
 	if err != nil {
 		return result, incompatible
 	}
-	server, err := archive.sources("apps/server/dist/", 32<<20)
+	modules := make(map[string][]byte)
+	server, err := archive.sourceModules("apps/server/dist/", 32<<20, modules)
 	if err != nil {
 		return result, incompatible
 	}
@@ -218,7 +239,11 @@ func inspectT3CodeInstallationWithCache(executable, platform string, cache *t3Co
 	data, _ := json.Marshal([]any{string(archive.header), metadata, openDesignHash(main), openDesignHash(desktop), openDesignHash(server)})
 	digest := openDesignHash(data)
 	return cache.get(digest, func() (t3CodeInstallation, error) {
-		return analyzeT3CodeInstallation(metadata, desktop, server, digest)
+		installation, err := analyzeT3CodeInstallation(metadata, desktop, server, digest)
+		if err == nil && len(installation.SupportedProviders) == 0 {
+			inspectT3CompactDrivers(&installation, modules)
+		}
+		return installation, err
 	})
 }
 
@@ -247,12 +272,10 @@ func analyzeT3CodeInstallation(metadata t3CodePackageMetadata, desktop, server [
 	// V2 resolves Claude effort through the builtin catalog. For exact custom
 	// gateway IDs use the CLI's per-model defaults instead of an ineffective picker.
 	result.ClaudeModelDefaults = result.ProtocolV2
+	result.MacConnectProfile = result.ProtocolV2 && t3CodeMacConnectProfileSupported(desktop)
 	result.SupportedProviders, result.OpenCode2Supported = t3CodeOptionalProviderCapabilities(string(server))
 	result.OpenCodeKiloSupported = t3CodeOpenCodeKiloSupported(string(server))
 	result.MuseKiloSupported = t3CodeMuseKiloSupported(string(server))
-	if len(result.SupportedProviders) == 0 {
-		applyT3CodeAuditedCompactContract(&result, server)
-	}
 	seen := map[string]bool{}
 	for _, match := range t3CodePackagedClaudeSlug.FindAllSubmatch(server, -1) {
 		slug := string(match[1])
@@ -265,30 +288,6 @@ func analyzeT3CodeInstallation(metadata t3CodePackageMetadata, desktop, server [
 	result.ClaudeCatalogSlugs = t3CodeBundledClaudeSlugs(server)
 	result.SourceDigest = digest
 	return result, nil
-}
-
-// Stable 0.1.15 minifies the live provider registry, driver factories and
-// imported environment merger. The published macOS and Linux packages have
-// identical server sources. Inspecting all bundled chunks confirms isolated
-// discovery and session environments for OpenCode 1 and 2, and isolated
-// discovery, sessions and text generation for Muse. Bind this result to those
-// sources, including imported helpers, since version or labels alone cannot
-// attest isolation for another compact build.
-func applyT3CodeAuditedCompactContract(installation *t3CodeInstallation, server []byte) {
-	const auditedServer = "7579817daded62204e59654340925518443d0a3967367645565c001a7390dfed"
-	if openDesignHash(server) != auditedServer {
-		return
-	}
-	for _, provider := range t3CodeOptionalProviders {
-		switch provider.ID {
-		case "cursor", "opencode", "antigravity", "muse", "pi":
-			installation.SupportedProviders = append(installation.SupportedProviders, provider)
-		}
-	}
-	installation.SupportedProviders = append(installation.SupportedProviders, t3CodeKiloACPSupport)
-	installation.OpenCode2Supported = true
-	installation.OpenCodeKiloSupported = true
-	installation.MuseKiloSupported = true
 }
 
 // A provider name alone is not a capability: older bundles can contain UI

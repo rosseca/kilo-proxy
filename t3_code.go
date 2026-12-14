@@ -526,8 +526,16 @@ func t3CodeReadyFrom(input t3CodeValidationInput, saved t3CodePrepared, binary s
 	// T3 fills defaults and persists normal runtime settings. Only the configured
 	// managed entries must retain our owned fields, not the entire settings file.
 	for id, expected := range saved.Providers {
-		if !t3CodeSubset(expected, providers[id]) || (t3CodeIsKiloACP(expected) && !t3CodeIsKiloACP(providers[id])) {
+		if !t3CodeSubset(expected, providers[id]) {
 			return false
+		}
+		if t3CodeIsKiloACP(expected) {
+			// A previously prepared ACP account may still be inheriting
+			// ui-home. Require one preparation before changing the app HOME.
+			account, _ := providers[id].(map[string]any)
+			if !t3CodeIsKiloACP(account) || (installation.macConnect(rt.platform) && !t3CodeACPHasHome(account)) {
+				return false
+			}
 		}
 	}
 	clientSettings, err := readCatalogFile(paths.ClientSettings)
@@ -577,10 +585,10 @@ func t3CodeSecretName(instance, name string) string {
 // and redacted provider env entries. Only the local proxy token is supplied.
 // No credential is copied from a normal provider home.
 func planT3CodeSettings(paths t3CodeManagedPaths, providers map[string]any, library ...modelLibrary) ([]profileFile, error) {
-	return planT3CodeSettingsWithPolicy(paths, providers, nil, library...)
+	return planT3CodeSettingsWithPolicy(paths, providers, nil, false, library...)
 }
 
-func planT3CodeSettingsWithPolicy(paths t3CodeManagedPaths, providers map[string]any, policy *t3CodeModelPolicy, library ...modelLibrary) ([]profileFile, error) {
+func planT3CodeSettingsWithPolicy(paths t3CodeManagedPaths, providers map[string]any, policy *t3CodeModelPolicy, macConnect bool, library ...modelLibrary) ([]profileFile, error) {
 	settings := map[string]any{}
 	data, err := readCatalogFile(paths.Settings)
 	if err == nil {
@@ -615,6 +623,9 @@ func planT3CodeSettingsWithPolicy(paths t3CodeManagedPaths, providers map[string
 		if t3CodeIsKiloACP(raw) {
 			if err := applyT3CodeKiloACP(all, id); err != nil {
 				return nil, err
+			}
+			if macConnect {
+				t3CodePinACPHome(all[id].(map[string]any), paths.UIHome)
 			}
 			continue
 		}
@@ -792,7 +803,7 @@ func (a *app) prepareT3Code(library modelLibrary, rt clientLaunchRuntime, binary
 		return err
 	}
 	planned.Providers = normalizeT3CodeProviders(planned.Providers)
-	settings, err := planT3CodeSettingsWithPolicy(paths, planned.Providers, &policy, t3CodeFallbackLibrary(policy.CodexLibrary, library))
+	settings, err := planT3CodeSettingsWithPolicy(paths, planned.Providers, &policy, installation.macConnect(rt.platform), t3CodeFallbackLibrary(policy.CodexLibrary, library))
 	if err != nil {
 		return err
 	}

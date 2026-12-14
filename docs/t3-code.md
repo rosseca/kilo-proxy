@@ -73,6 +73,8 @@ The gateway must support the OpenAI Responses API for Codex and the Anthropic Me
 
 Preparation creates a private Desktop asset view that filters both the Kilo model picker and its Models settings to the prepared selection. Native model objects and thinking capabilities are retained. New models discovered by the CLI remain excluded from Kilo until explicitly selected and prepared; they do not invalidate an existing workspace. Direct accounts retain their full native catalogs. Duplicate disabled native Codex/Claude rows are hidden when their managed direct account is present, retaining existing provider IDs and chats. Original application files are verified and left unchanged. Independently connected web/mobile clients retain their own picker preferences.
 
+After updating T3 Code, quit the Kilo workspace, open **Harnesses → T3 Code**, prepare it again and reopen it. The launcher checks the installed server's actual driver registry, including compact builds whose internal variable and file names change between releases. It checks account isolation separately for OpenCode and Muse. A driver that loses support for separate accounts can still offer its native connection. A removed driver, incompatible settings or a changed private interface may still require an integration update.
+
 In **Harnesses → T3 Code → gear → Accounts and models**, OpenCode, Cursor, Grok, Antigravity, Muse Code, Pi and Kilo Code (ACP) are optional providers. Only drivers supported by the detected T3 package can be enabled. Cursor, Grok, Antigravity, Pi and Kilo Code (ACP) retain their own authentication and catalogs. Muse offers a separate connection choice, described below.
 
 **Kilo Code (ACP)** adds the official `kilo` registry agent to the private T3 workspace. If the workspace already has an active Kilo Code ACP instance, Kilo Proxy keeps it with its existing instance ID and settings. T3 Code handles first-time installation and sign-in from its Providers settings. [T3 Code ACP guide](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-acp.md)
@@ -104,3 +106,20 @@ The Orchestrator V2 contract resolves Claude thinking through T3's native catalo
 - **Proxy credentials changed:** close the private T3 workspace and reopen it from Kilo Proxy so the prepared agents receive the current local connection.
 
 The separate workspace stores only the local proxy connection for the Kilo agents. Upstream Kilo and ChatGPT account credentials remain managed by Kilo Proxy. Do not put the Kilo connection in T3 Code's global environment: it would also affect the normal agent options.
+
+## T3 Connect on macOS
+
+When adding an environment with a pairing link or code, T3 Desktop uses the macOS login keychain to encrypt its connection catalog. Kilo keeps the catalog, settings, server and chats in its own `T3CODE_HOME`. On compatible builds, the desktop process uses your login home and T3's separate development browser profile. Kilo keeps the managed agents' own home directories explicit and prevents T3's first launch from automatically installing a `t3` shell command.
+
+If you used Kilo Code ACP before this change, prepare the workspace again. The ACP account keeps its previous home and T3 may ask you to confirm authentication again. The desktop browser profile may also need a fresh sign-in.
+
+If a different workspace already owns T3's development browser profile, or an active custom agent depends on the inherited home directory, Kilo keeps the previous isolated launch mode. In that case T3 Connect may still be unable to save a connection. Use the regular T3 window for pairing in that case. Its catalog stays separate. Do not reset the keychain or delete an existing profile.
+
+## Checking compatibility with another desktop build
+
+Set `KILO_TEST_T3_PACKAGE` to an absolute path to the macOS app bundle or the extracted Linux executable. The following tests read the package without opening it. They prepare temporary agent settings with synthetic CLIs and exercise both OpenCode majors, shared Muse models and Antigravity together.
+
+```sh
+KILO_TEST_T3_RUNTIME_APP="$KILO_TEST_T3_PACKAGE" go test . -count=1 \
+  -run '^TestT3Code(KiloInstalledPackageContract|PackagedSharedAgents|OfficialPrivateRuntimeMetadata|MacConnectLoginHome)$' -v
+```
