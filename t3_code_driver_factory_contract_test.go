@@ -81,7 +81,7 @@ func TestT3CodeKiloInstalledPackageContract(t *testing.T) {
 	if !installation.OpenCodeKiloSupported || !installation.MuseKiloSupported {
 		t.Fatalf("official T3 package lacks scoped accounts: OpenCode=%v Muse=%v", installation.OpenCodeKiloSupported, installation.MuseKiloSupported)
 	}
-	if installation.Version == "0.1.15" {
+	if installation.Version == "0.1.15" || installation.Version == "0.1.16" {
 		for _, id := range []string{"cursor", "opencode", "antigravity", "muse", "pi", t3CodeKiloACPOption} {
 			found := false
 			for _, provider := range installation.SupportedProviders {
@@ -97,7 +97,7 @@ func TestT3CodeKiloInstalledPackageContract(t *testing.T) {
 	}
 }
 
-func TestT3CodeCompactContractRequiresAuditedSource(t *testing.T) {
+func TestT3CodeCompactContractRejectsUnboundLabels(t *testing.T) {
 	const desktop = "T3CODE_HOME T3CODE_DISABLE_AUTO_UPDATE userData client-settings.json providerModelPreferences hiddenModels modelOrder"
 	const server = `providerInstances homePath binaryPath customModels claudeAgent valueRedacted provider-env- base64url secretsDir .bin settings.json server-runtime.json CODEX_HOME CLAUDE_CONFIG_DIR message.dispatch provider-session.detach
 const k=kind.make("opencode"),d={driverKind:k,metadata:{supportsMultipleInstances:!0},configSchema:s,defaultConfig:()=>c({}),create:fn("OpencodeDriver.create")(function*({environment:e}){})},r=[d];
@@ -106,6 +106,7 @@ apply({drivers:r,configMap:m});`
 	if err != nil {
 		t.Fatal(err)
 	}
+	inspectT3CompactDrivers(&installed, map[string][]byte{"server.mjs": []byte(server[strings.Index(server, "const k="):])})
 	if !installed.ProtocolV2 || len(installed.SupportedProviders) != 0 || installed.OpenCode2Supported || installed.OpenCodeKiloSupported || installed.MuseKiloSupported {
 		t.Fatalf("unaudited compact server advertised optional providers: %+v", installed)
 	}

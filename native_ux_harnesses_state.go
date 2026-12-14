@@ -178,11 +178,18 @@ func (u *nativeUI) uxhLaunchState(key string) uxhLaunch {
 		l.canOpen = false
 		l.reason, l.local = u.tr("Load or finish saving CLI executable settings before opening.", "Carga o termina de guardar las rutas de las CLI antes de abrir."), true
 	}
-	if key == "t3-code" {
-		if u.clientState().OpenCodePreferences.Loaded && (u.openCodePathDirty() || u.openCodePreferencesBusy() || u.clientState().OpenCodePreferences.Pending != nil) {
-			l.canOpen = false
-			l.reason, l.local = u.tr("Finish saving the OpenCode paths before opening T3 Code.", "Termina de guardar las rutas de OpenCode antes de abrir T3 Code."), true
+	if (key == "t3-code" || (key == "synara" && available)) && u.openCodePathsBlocked() {
+		l.canOpen = false
+		switch {
+		case !c.OpenCodePreferences.Loaded:
+			local(u.tr("Wait for OpenCode settings to finish.", "Espera a que terminen los ajustes de OpenCode."))
+		case key == "t3-code":
+			local(u.tr("Finish saving the OpenCode paths before opening T3 Code.", "Termina de guardar las rutas de OpenCode antes de abrir T3 Code."))
+		default:
+			local(u.tr("Finish saving the OpenCode paths before opening Synara.", "Termina de guardar las rutas de OpenCode antes de abrir Synara."))
 		}
+	}
+	if key == "t3-code" {
 		preferences := &a.T3Code.PreferencesState
 		if preferences.Pending != nil || u.t3CodePreferencesBusy() || u.busy["GET"+nativeT3CodePreferencesEndpoint] || preferences.Requested && !preferences.Loaded {
 			l.canOpen = false
@@ -221,10 +228,6 @@ func (u *nativeUI) uxhLaunchState(key string) uxhLaunch {
 		}
 	}
 	if key == "synara" && available {
-		if u.clientState().OpenCodePreferences.Loaded && (u.openCodePathDirty() || u.openCodePreferencesBusy() || u.clientState().OpenCodePreferences.Pending != nil) {
-			l.canOpen = false
-			l.reason, l.local = u.tr("Finish saving the OpenCode paths before opening Synara.", "Termina de guardar las rutas de OpenCode antes de abrir Synara."), true
-		}
 		preferences := &a.Synara.PreferencesState
 		if preferences.Pending != nil || u.synaraPreferencesBusy() || u.busy["GET"+nativeSynaraPreferencesEndpoint] || preferences.Requested && !preferences.Loaded {
 			l.canOpen = false

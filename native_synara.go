@@ -109,7 +109,8 @@ func (u *nativeUI) synaraDetail(s *nativeClientSelection) uxhDetail {
 		validation = nativeSynaraPreferenceLibraryError(state.PreferencesState.Preferences, payload.(map[string]any)["library"].(modelLibrary))
 	}
 	libraryStatus, libraryReady := u.libraryStatus()
-	working := u.clientState().Launching != "" || u.busy["POST"+nativeClientEndpoint(key)] || u.synaraPreferencesBusy() || u.busy["GET"+nativeSynaraPreferencesEndpoint] || !state.PreferencesState.Loaded || state.PreferencesState.Pending != nil
+	working := u.clientState().Launching != "" || u.busy["POST"+nativeClientEndpoint(key)] || u.openCodePathsBlocked() ||
+		u.synaraPreferencesBusy() || u.busy["GET"+nativeSynaraPreferencesEndpoint] || !state.PreferencesState.Loaded || state.PreferencesState.Pending != nil
 	canPrepare := libraryReady && u.agentConnectionReady() && !u.setupConnectionNeeded() && !u.connectionWorking() && len(s.Models) > 0 && validation == nil && !working
 	if u.synaraNativeOnly() {
 		validation, libraryReady, canPrepare = nil, true, !working

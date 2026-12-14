@@ -62,7 +62,7 @@ func TestNativeSynaraWideCardAndIntegrationSettings(t *testing.T) {
 			h := &nativePointerHarness{t: t, u: u, size: image.Pt(1180, 2200), now: time.Now()}
 			h.frame()
 			nativeTestWait(t, u, func() bool {
-				return u.agentsState().T3Code.PreferencesState.Loaded && u.agentsState().Synara.PreferencesState.Loaded
+				return u.openCodePreferencesReady() && u.agentsState().T3Code.PreferencesState.Loaded && u.agentsState().Synara.PreferencesState.Loaded
 			})
 			h.frame()
 			codex := h.target(u.tr("Open Codex", "Abrir Codex"), semantic.Button).Desc.Bounds

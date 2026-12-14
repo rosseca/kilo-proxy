@@ -26,6 +26,12 @@ func (u *nativeUI) openCodePreferencesBusy() bool {
 	return u.busy["GET"+nativeOpenCodePreferencesEndpoint] || u.busy["POST"+nativeOpenCodePreferencesEndpoint]
 }
 
+// T3 and Synara share both executable paths. They can request them on
+// demand, but must not start a second read while the first is in flight.
+func (u *nativeUI) openCodePathsBlocked() bool {
+	return u.openCodePreferencesBusy() || u.clientState().OpenCodePreferences.Pending != nil || u.openCodePathDirty()
+}
+
 func (u *nativeUI) openCodeClientKey() string {
 	if u.clientState().OpenCodePreferences.Preferences.Major == 2 {
 		return "opencode2"
@@ -150,7 +156,7 @@ func (u *nativeUI) verifyOpenCodePreferencesAfter(key string, done func(error)) 
 // T3 chooses its own OpenCode major, but shares the two executable paths.
 func (u *nativeUI) verifyT3OpenCodePathsAfter(expected openCodePreferences, done func(error)) {
 	s := &u.clientState().OpenCodePreferences
-	if u.openCodePreferencesBusy() || s.Pending != nil || u.openCodePathDirty() {
+	if u.openCodePathsBlocked() {
 		done(errors.New(u.launchSettingsChangedMessage()))
 		return
 	}
