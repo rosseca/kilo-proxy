@@ -42,6 +42,48 @@ func uxhLabelY(h *nativePointerHarness, label string) int {
 	return 0
 }
 
+func TestNativeHarnessesWaitForInitialOpenCodePaths(t *testing.T) {
+	for _, key := range []string{"synara", "t3-code"} {
+		t.Run(key, func(t *testing.T) {
+			u, recorder := nativeLaunchTestUI(t, key, false, false)
+			u.uxhLaunchState(key)
+			nativeTestWait(t, u, func() bool {
+				if key == "synara" {
+					return u.agentsState().Synara.PreferencesState.Loaded
+				}
+				return u.agentsState().T3Code.PreferencesState.Loaded
+			})
+			// Model the first OpenCode read completing after the other rows.
+			// The UI queue cannot deliver the reply until we drain it below.
+			u.clientState().OpenCodePreferences = nativeOpenCodePreferencesState{}
+			u.uxhLaunchState("opencode")
+			if !u.openCodePreferencesBusy() || u.clientState().OpenCodePreferences.Loaded {
+				t.Fatal("expected the first OpenCode read to be in flight")
+			}
+			if state := u.uxhLaunchState(key); state.canOpen || !strings.Contains(state.reason, "OpenCode") {
+				t.Errorf("Open should be unavailable while loading OpenCode paths: %+v", state)
+			}
+			detail := u.synaraDetail
+			if key == "t3-code" {
+				detail = u.t3CodeDetail
+			}
+			if *detail(u.sharedClientSelection(key)).canPrepare {
+				t.Error("Prepare should be unavailable while loading OpenCode paths")
+			}
+			nativeTestWait(t, u, u.openCodePreferencesReady)
+			if state := u.uxhLaunchState(key); !state.canOpen || state.reason != "" {
+				t.Fatalf("Open did not become available after the read: %+v", state)
+			}
+			if !*detail(u.sharedClientSelection(key)).canPrepare {
+				t.Fatal("Prepare did not become available after the read")
+			}
+			if recorder.prepares.Load() != 0 || recorder.count() != 0 {
+				t.Fatal("loading paths must not start a launch")
+			}
+		})
+	}
+}
+
 func TestNativeHarnessesFolderMenuSetsGeneralFolder(t *testing.T) {
 	for _, lang := range []string{"en", "es"} {
 		t.Run(lang, func(t *testing.T) {

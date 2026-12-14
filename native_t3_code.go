@@ -151,7 +151,8 @@ func (u *nativeUI) t3CodeDetail(s *nativeClientSelection) uxhDetail {
 		}
 		libraryStatus, libraryReady = u.libraryStatus()
 	}
-	working := u.clientState().Launching != "" || u.busy["POST"+nativeClientEndpoint(key)] || u.t3CodePreferencesBusy() || u.busy["GET"+nativeT3CodePreferencesEndpoint] || !state.PreferencesState.Loaded || state.PreferencesState.Pending != nil
+	working := u.clientState().Launching != "" || u.busy["POST"+nativeClientEndpoint(key)] || u.openCodePathsBlocked() ||
+		u.t3CodePreferencesBusy() || u.busy["GET"+nativeT3CodePreferencesEndpoint] || !state.PreferencesState.Loaded || state.PreferencesState.Pending != nil
 	canPrepare := libraryReady && u.agentConnectionReady() && !u.setupConnectionNeeded() && !u.connectionWorking() &&
 		(!needsSavedModels || len(s.Models) > 0) && validation == nil && !working
 	if u.t3CodeNativeOnly() {
