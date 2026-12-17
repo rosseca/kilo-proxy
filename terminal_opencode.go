@@ -42,6 +42,10 @@ func (a *app) prepareTerminalOpenCodeProfile(library modelLibrary) error {
 	if err != nil {
 		return err
 	}
+	config, err = a.mergeEditorMCPGatewayLocked("opencode", config)
+	if err != nil {
+		return err
+	}
 	settings, err := prepareProfileFile(path, config)
 	if err != nil {
 		return err

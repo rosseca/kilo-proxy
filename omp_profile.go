@@ -300,6 +300,9 @@ func (a *app) ompProfileFiles(dir string, s ompSelection) ([]profileFile, error)
 		var data []byte
 		if item.name == "mcp.json" {
 			data, err = mergeOMPImages(old, a.clientImageSettingsLocked(), base, a.config.LocalKey)
+			if err == nil {
+				data, err = mergeJSONMCPGateway(data, mcpOMPFormat, a.mcpGatewayEntriesLocked(), a.config.LocalKey)
+			}
 		} else {
 			data, err = mergeOMPYAML(old, item.data, item.name == "models.yml")
 		}

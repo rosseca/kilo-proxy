@@ -55,6 +55,7 @@ type settings struct {
 	OrgName                         string                  `json:"orgName,omitempty"`
 	KiloPaused                      bool                    `json:"kiloPaused,omitempty"`
 	LiteLLM                         liteLLMSettings         `json:"litellm,omitzero"`
+	MCPServers                      []mcpServerSettings     `json:"mcpServers,omitempty"`
 	LocalKey                        string                  `json:"localKey"`
 	Remember                        bool                    `json:"remember"`
 	VaultID                         string                  `json:"vaultId"`
@@ -148,6 +149,9 @@ func readSettings(dir string) (settings, error) {
 	}
 	if err := validateLiteLLMSettings(s.LiteLLM); err != nil {
 		return s, err
+	}
+	if err := validateMCPServerList(s.MCPServers); err != nil {
+		return s, errors.New("invalid MCP server settings; restore a valid configuration")
 	}
 	return s, nil
 }

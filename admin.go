@@ -99,6 +99,10 @@ func (a *app) adminHandler() http.Handler {
 			a.connectionSettingsAPI(w, r)
 			return
 		}
+		if r.URL.Path == mcpServersEndpoint || strings.HasPrefix(r.URL.Path, "/api/mcp/") {
+			a.mcpAPI(w, r)
+			return
+		}
 		if r.URL.Path == "/api/updates" {
 			a.updatesAPI(w, r)
 			return

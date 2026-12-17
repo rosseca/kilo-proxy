@@ -91,6 +91,10 @@ func (a *app) launchProfile(p *clientLaunchPlan, home string) error {
 			if e != nil {
 				return fail
 			}
+			updated, e = mergeCodexMCPGateway(updated, a.mcpGatewayEntriesLocked())
+			if e != nil {
+				return fail
+			}
 		}
 		var before, after map[string]any
 		if toml.Unmarshal(old, &before) != nil || toml.Unmarshal(updated, &after) != nil || !reflect.DeepEqual(before, after) {
