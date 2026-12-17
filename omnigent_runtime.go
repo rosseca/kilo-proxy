@@ -427,7 +427,7 @@ func planOmnigentRuntime(o omnigentRuntimeOptions) (omnigentRuntime, map[string]
 		files["profiles/codex-kilo/models.json"] = string(catalog)
 		quotedModel, _ := json.Marshal(o.CodexLibrary.DefaultModel)
 		quotedPath, _ := json.Marshal(modelsPath)
-		configuration := "model = " + string(quotedModel) + "\nmodel_catalog_json = " + string(quotedPath) + "\ncli_auth_credentials_store = \"file\"\n"
+		configuration := "model = " + string(quotedModel) + "\nmodel_catalog_json = " + string(quotedPath) + "\ncli_auth_credentials_store = \"file\"\nmcp_oauth_credentials_store = \"file\"\n"
 		for _, row := range d.Libraries["codex"].Models {
 			if row.ID == o.CodexLibrary.DefaultModel && row.DefaultReasoning != "" {
 				quoted, _ := json.Marshal(row.DefaultReasoning)

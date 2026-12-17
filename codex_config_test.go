@@ -216,3 +216,30 @@ request_max_retries = 8
 		}
 	}
 }
+
+// Kilo profiles must not share MCP OAuth tokens with the regular Codex home
+// through the OS keyring: concurrent refreshes of a rotating refresh token in
+// two homes revoke each other's credentials.
+func TestMergeCodexConfigIsolatesMCPOAuthCredentials(t *testing.T) {
+	for _, fixture := range []string{
+		"",
+		"mcp_oauth_credentials_store = 'keyring'\n",
+		"mcp_oauth_credentials_store = 'auto'\n[mcp_servers.atlassian]\nurl = 'https://mcp.atlassian.com/v2/mcp'\n",
+		"mcp_oauth_credentials_store = 'file'\n",
+	} {
+		merged, err := mergeCodexConfig([]byte(fixture), []byte(testCatalog), 18877)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := toml.Unmarshal(merged, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["mcp_oauth_credentials_store"] != "file" {
+			t.Fatalf("%q -> %s", fixture, merged)
+		}
+		if strings.Contains(fixture, "atlassian") && got["mcp_servers"].(map[string]any)["atlassian"] == nil {
+			t.Fatal("user MCP server lost", string(merged))
+		}
+	}
+}
