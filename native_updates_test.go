@@ -164,6 +164,14 @@ func newNativeUpdateFixture(t *testing.T, language string, size image.Point) *na
 				return
 			}
 			jsonResponse(w, 200, map[string]any{"preferences": normalizeMusePreferences(musePreferences{})})
+		case mcpServersEndpoint:
+			f.mu.Unlock()
+			if r.Method != http.MethodGet {
+				t.Errorf("update fixture attempted to change MCP servers: %s", r.Method)
+				jsonError(w, 405, "read-only fixture")
+				return
+			}
+			jsonResponse(w, 200, map[string]any{"servers": []any{}, "login": mcpLoginView{Status: "idle"}})
 		case nativeMuseEndpoint:
 			f.mu.Unlock()
 			if r.Method != http.MethodGet {

@@ -30,15 +30,15 @@ import (
 // tokens.
 
 const (
-	mcpServersEndpoint     = "/api/mcp/servers"
-	mcpServerSaveEndpoint  = "/api/mcp/servers/save"
-	mcpServerDeleteEnpoint = "/api/mcp/servers/delete"
-	mcpLoginEndpoint       = "/api/mcp/login"
-	mcpLoginCancelEndpoint = "/api/mcp/login/cancel"
-	mcpLogoutEndpoint      = "/api/mcp/logout"
-	mcpImportEndpoint      = "/api/mcp/import"
-	mcpGatewayPathPrefix   = "/mcp/servers/"
-	mcpGatewayMaxServers   = 32
+	mcpServersEndpoint      = "/api/mcp/servers"
+	mcpServerSaveEndpoint   = "/api/mcp/servers/save"
+	mcpServerDeleteEndpoint = "/api/mcp/servers/delete"
+	mcpLoginEndpoint        = "/api/mcp/login"
+	mcpLoginCancelEndpoint  = "/api/mcp/login/cancel"
+	mcpLogoutEndpoint       = "/api/mcp/logout"
+	mcpImportEndpoint       = "/api/mcp/import"
+	mcpGatewayPathPrefix    = "/mcp/servers/"
+	mcpGatewayMaxServers    = 32
 
 	mcpAuthNone  = "none"
 	mcpAuthOAuth = "oauth"
@@ -389,7 +389,7 @@ func (a *app) mcpAPI(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case mcpServerSaveEndpoint:
 		a.saveMCPServerHTTP(w, r)
-	case mcpServerDeleteEnpoint:
+	case mcpServerDeleteEndpoint:
 		a.deleteMCPServerHTTP(w, r)
 	case mcpLoginEndpoint:
 		a.startMCPLogin(w, r)

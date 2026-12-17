@@ -53,12 +53,13 @@ var uxsSections = []uxsSection{
 	{"preferences", "Preferences", "Preferencias"},
 	{"cli-tools", "Application and CLI installations", "Instalaciones de aplicaciones y CLI"},
 	{"images", "Large images", "Imágenes grandes"},
+	{"mcp", "MCP servers", "Servidores MCP"},
 	{"terminal", "Terminal commands", "Comandos de terminal"},
 	{"updates", "Updates", "Actualizaciones"},
 }
 
 // uxsLegacyTabs maps the former tab names, still used by links elsewhere, to blocks.
-var uxsLegacyTabs = map[string]string{"account": "accounts", "accounts": "accounts", "connection": "connection", "images": "images", "preferences": "preferences", "cli-tools": "cli-tools", "terminal": "terminal", "updates": "updates"}
+var uxsLegacyTabs = map[string]string{"account": "accounts", "accounts": "accounts", "connection": "connection", "images": "images", "mcp": "mcp", "preferences": "preferences", "cli-tools": "cli-tools", "terminal": "terminal", "updates": "updates"}
 
 func (u *nativeUI) uxs() *uxsSettingsState {
 	if u.uxSettings == nil {
@@ -476,6 +477,7 @@ func (u *nativeUI) uxsSettingsPage() layout.Widget {
 		{"preferences", u.appearancePanel()},
 		{"cli-tools", u.cliPreferencesPanel()},
 		{"images", u.imageTransportPanel()},
+		{"mcp", u.mcpServersPanel()},
 		{"terminal", u.terminalCommandsPanel()},
 		{"updates", u.updatesPanel()},
 	}
