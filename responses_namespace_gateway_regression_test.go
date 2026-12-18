@@ -713,14 +713,17 @@ func TestNamespaceGatewayContractDynamicToolSearch(t *testing.T) {
 				if len(tools) != 2 {
 					t.Fatalf("want tool_search plus one hoisted alias, got %s", ngJSON(t, tools))
 				}
-				ngEqual(t, "tool_search forwarded unchanged", tools[0], search)
+				// Kilo Gateway drops tool_search for OpenAI and Anthropic models,
+				// so it travels as an ordinary function.
+				ngEqual(t, "tool_search sent as a function", map[string]any{"type": object(tools[0])["type"], "name": object(tools[0])["name"]}, map[string]any{"type": "function", "name": "tool_search"})
 				alias := stringValue(object(tools[1])["name"])
 				if !strings.HasPrefix(alias, "kilo_ns_") || ngMarker(object(tools[1])) != "dynamic" {
 					t.Errorf("hoisted tool is not the aliased lookup: %s", ngJSON(t, tools[1]))
 				}
-				expected := namespaceCopyObject(object(tools[1]))
-				expected["description"] = strings.Replace(stringValue(expected["description"]), "\nShared guidance for all tools in this namespace: Original client namespace weather", "", 1)
-				ngEqual(t, "output lists the hoisted alias without repeated guidance", object(wire["input"].([]any)[2])["tools"], []any{expected})
+				ngEqual(t, "search call replayed as a function call", object(wire["input"].([]any)[1]), map[string]any{"type": "function_call", "call_id": "ts_1", "name": "tool_search", "arguments": `{"query":"weather"}`})
+				if output := object(wire["input"].([]any)[2]); output["type"] != "function_call_output" || !strings.Contains(stringValue(output["output"]), alias) {
+					t.Errorf("search output does not name the hoisted alias: %s", ngJSON(t, output))
+				}
 				response := map[string]any{"id": "resp_dynamic", "object": "response", "status": "completed", "tools": wire["tools"], "tool_choice": "auto", "output": []any{
 					map[string]any{"type": "function_call", "id": "fc_dynamic", "call_id": "call_dynamic", "name": alias, "arguments": arguments, "status": "completed"},
 				}}

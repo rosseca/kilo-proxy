@@ -63,12 +63,13 @@ func TestNamespaceGatewayContractDynamicToolSchemas(t *testing.T) {
 					top := object(wireTools[1])
 					alias := stringValue(top["name"])
 					input := result.upstream["input"].([]any)
-					discovered := object(object(input[1])["tools"].([]any)[0])
-					if !strings.HasPrefix(alias, "kilo_ns_") || discovered["name"] != alias {
-						t.Fatalf("tool identity diverged: top=%v discovered=%v", top["name"], discovered["name"])
+					// The discovery result reaches the model as a function output
+					// naming the hoisted alias; the schema lives on the top-level tool.
+					discovered := object(input[1])
+					if !strings.HasPrefix(alias, "kilo_ns_") || discovered["type"] != "function_call_output" || !strings.Contains(stringValue(discovered["output"]), alias) {
+						t.Fatalf("tool identity diverged: top=%v discovered=%v", top["name"], discovered)
 					}
 					params := object(top["parameters"])
-					ngEqual(t, "both wire schemas", discovered["parameters"], params)
 					if tc.model == "google/gemini-4-argon" {
 						body := object(object(params["properties"])["body"])
 						if body["items"] != nil || body["type"] != nil {

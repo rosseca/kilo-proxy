@@ -148,6 +148,7 @@ type app struct {
 	events                    []event
 	quit                      chan struct{}
 	quitOnce                  sync.Once
+	mcp                       mcpGatewayState
 	headless                  bool
 }
 
@@ -208,6 +209,9 @@ type schemaBridgeContextKey struct{}
 
 type responsesNamespaceContextKey struct{}
 
+// toolSearchBridgeContextKey carries the request's *toolSearchBridge.
+type toolSearchBridgeContextKey struct{}
+
 // responseAdaptationError identifies failures after Kilo returned response headers.
 // Do not expose the wrapped error to API clients: it may contain private data.
 type responseAdaptationError struct{ cause error }
@@ -255,6 +259,11 @@ func (a *app) inferenceHandler(key, orgID, localKey, host string) http.Handler {
 			normalizeMessagesToolStop(r)
 			if err := adaptClaudeDesktopAliasResponse(r); err != nil {
 				return responseAdaptationError{err}
+			}
+			if bridge, ok := r.Request.Context().Value(toolSearchBridgeContextKey{}).(*toolSearchBridge); ok {
+				if err := bridge.adaptResponse(r); err != nil {
+					return responseAdaptationError{err}
+				}
 			}
 			// Restore client tool identity before decoding schema envelopes or
 			// normalizing collaboration arguments.
@@ -356,6 +365,16 @@ func (a *app) inferenceHandler(key, orgID, localKey, host string) http.Handler {
 			}
 			r = r.Clone(context.WithValue(r.Context(), museRequestScopeKey{}, museScope))
 			r.URL.Path = "/v1/responses"
+		}
+		if strings.HasPrefix(r.URL.Path, mcpGatewayPathPrefix) {
+			// Only the general local key reaches remote MCP servers; scoped
+			// credentials handed to specific agents do not.
+			if !strings.HasPrefix(authorization, "Bearer ") || !secureEqual(bearer, localKey) {
+				jsonError(w, http.StatusUnauthorized, "Use the Kilo Proxy local key for MCP servers.")
+				return
+			}
+			a.mcpGatewayHandler(w, r)
+			return
 		}
 		if r.URL.Path == "/mcp/images" && r.URL.RawPath == "" && r.URL.RawQuery == "" {
 			a.imageMCPHandler(w, r, key, orgID, localKey)
@@ -735,6 +754,20 @@ func (a *app) inferenceHandler(key, orgID, localKey, host string) http.Handler {
 		}
 		if namespaceBridge != nil {
 			r = r.WithContext(context.WithValue(r.Context(), responsesNamespaceContextKey{}, namespaceBridge))
+		}
+		// After the namespace bridge, so discovered tools are already hoisted.
+		toolSearch, err := prepareToolSearchBridge(r)
+		if err != nil {
+			var oversized *http.MaxBytesError
+			if errors.As(err, &oversized) {
+				jsonError(recorder, http.StatusRequestEntityTooLarge, "La petición supera 32 MiB.")
+			} else {
+				jsonError(recorder, http.StatusBadRequest, "Could not adapt Responses tool search: "+err.Error())
+			}
+			return
+		}
+		if toolSearch != nil {
+			r = r.WithContext(context.WithValue(r.Context(), toolSearchBridgeContextKey{}, toolSearch))
 		}
 
 		imageRequest, cleanupImages, err := a.prepareResponseImageUploads(r, key, orgID)

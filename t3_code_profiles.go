@@ -55,6 +55,7 @@ type t3CodeProfileOptions struct {
 	Port                                           int
 	LocalKey                                       string
 	Images                                         imageGenerationSettings
+	MCPGateway                                     []mcpGatewayEntry
 	// Explicit opt-in; Synara keeps the existing shared-profile behavior.
 	Policy              *t3CodeModelPolicy
 	Preferences         *t3CodePreferences
@@ -230,6 +231,10 @@ func planT3CodeProfiles(options t3CodeProfileOptions) (t3CodeProfiles, error) {
 			return t3CodeProfiles{}, err
 		}
 		codexConfig, err = mergeCodexImages(codexConfig, options.Images, options.Port)
+		if err != nil {
+			return t3CodeProfiles{}, err
+		}
+		codexConfig, err = mergeCodexMCPGateway(codexConfig, options.MCPGateway)
 		if err != nil {
 			return t3CodeProfiles{}, err
 		}

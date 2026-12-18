@@ -530,6 +530,9 @@ func (a *app) claudeProfile(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	changed, err := saveClaudeProfile(dir, s, caps, a.config.Port, a.config.LocalKey)
+	if err == nil {
+		err = a.saveClaudeMCPGatewayLocked(dir)
+	}
 	if err != nil {
 		jsonError(w, 409, err.Error())
 		return

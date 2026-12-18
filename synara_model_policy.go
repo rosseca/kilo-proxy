@@ -222,7 +222,7 @@ func (a *app) synaraOptionsChecked(rt clientLaunchRuntime, library modelLibrary)
 	if prefs.Claude || prefs.KiloClaude {
 		claude, _ = rt.resolve("claude", "")
 	}
-	options := synaraProfileOptions{RootDir: paths.Root, DataDir: paths.Data, UserDataDir: paths.Electron, NormalHome: rt.home, Platform: rt.platform, CodexBinary: codex, NormalCodexBinary: synaraCodexNormalShimPath(paths.Root, rt.platform), ClaudeBinary: claude, NormalEnvironment: synaraNormalEnvironment(rt.home, os.Environ(), rt.platform), Library: library, Catalog: readNativeCatalogCache(a.dir, a.catalogScopeLocked()), Port: a.config.Port, LocalKey: a.config.LocalKey, Images: a.clientImageSettingsLocked()}
+	options := synaraProfileOptions{RootDir: paths.Root, DataDir: paths.Data, UserDataDir: paths.Electron, NormalHome: rt.home, Platform: rt.platform, CodexBinary: codex, NormalCodexBinary: synaraCodexNormalShimPath(paths.Root, rt.platform), ClaudeBinary: claude, NormalEnvironment: synaraNormalEnvironment(rt.home, os.Environ(), rt.platform), Library: library, Catalog: readNativeCatalogCache(a.dir, a.catalogScopeLocked()), Port: a.config.Port, LocalKey: a.config.LocalKey, Images: a.clientImageSettingsLocked(), MCPGateway: a.mcpGatewayEntriesLocked()}
 	if a.config.Synara.Version != 0 {
 		options.Preferences = &prefs
 		policy, err := deriveSynaraModelPolicy(prefs, library, options.Catalog)
@@ -331,7 +331,7 @@ func synaraDriverEnabled(providers map[string]any, driver string) bool {
 }
 
 func synaraBaseOptions(options synaraProfileOptions) t3CodeProfileOptions {
-	base := t3CodeProfileOptions{RootDir: options.RootDir, NormalHome: options.NormalHome, CodexBinary: options.CodexBinary, ClaudeBinary: options.ClaudeBinary, NormalEnvironment: options.NormalEnvironment, Library: options.Library, Catalog: options.Catalog, ClaudeCaps: options.ClaudeCaps, ClaudeModelDefaults: true, Port: options.Port, LocalKey: options.LocalKey, Images: options.Images, Policy: options.Policy, Platform: options.Platform}
+	base := t3CodeProfileOptions{RootDir: options.RootDir, NormalHome: options.NormalHome, CodexBinary: options.CodexBinary, ClaudeBinary: options.ClaudeBinary, NormalEnvironment: options.NormalEnvironment, Library: options.Library, Catalog: options.Catalog, ClaudeCaps: options.ClaudeCaps, ClaudeModelDefaults: true, Port: options.Port, LocalKey: options.LocalKey, Images: options.Images, MCPGateway: options.MCPGateway, Policy: options.Policy, Platform: options.Platform}
 	if options.Preferences != nil {
 		prefs := synaraCoreT3Preferences(*options.Preferences)
 		base.Preferences = &prefs

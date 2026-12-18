@@ -56,6 +56,12 @@ func mergeCodexConfig(data, catalog []byte, port int) ([]byte, error) {
 	}
 	updateModel(config)
 	config["cli_auth_credentials_store"] = "file"
+	// MCP OAuth tokens default to the OS keyring, keyed only by server name and
+	// URL. The keyring entry is therefore shared with the regular Codex home and
+	// every other Kilo profile, while each home holds its own refresh lock. Two
+	// homes refreshing the same rotating refresh token invalidate each other, so
+	// keep this profile's MCP tokens in its own CODEX_HOME instead.
+	config["mcp_oauth_credentials_store"] = "file"
 	// A selected legacy named profile overrides top-level defaults. Keep its
 	// unrelated settings while synchronizing the same managed model choices.
 	if profile, ok := config["profile"].(string); ok && profile != "" {

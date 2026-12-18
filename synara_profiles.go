@@ -47,6 +47,7 @@ type synaraProfileOptions struct {
 	Port                                                                 int
 	LocalKey                                                             string
 	Images                                                               imageGenerationSettings
+	MCPGateway                                                           []mcpGatewayEntry
 }
 
 type synaraProfiles struct {

@@ -137,6 +137,8 @@ func (a *app) saveCodexProfileSettings(dir string, catalog []byte, draft *imageG
 	// expose its tool in the generated profile when that connection is ready.
 	// The existing transaction still rolls both files and settings back together.
 	effective := a.clientImageSettingsLocked(images)
+	entries := a.mcpGatewayEntriesLocked()
+	transforms = append(transforms, func(data []byte) ([]byte, error) { return mergeCodexMCPGateway(data, entries) })
 	configChanged, catalogChanged, err := saveCodexProfileOptions(dir, catalog, a.config.Port, "", &effective, extra, transforms...)
 	if err == nil {
 		a.config = cfg
