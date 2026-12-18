@@ -1,5 +1,10 @@
 import {test,expect,startProxy,state as readState} from './fixture.mjs';
 
+// Finish intercepted polls while the Go fixture is still listening.
+test.afterEach(async ({page})=>{
+ await page.unrouteAll({behavior:'wait'});
+});
+
 async function subscriptionFixture(page,gateway){
  const base=await readState(page.request,gateway);
  const fixture={account:{connected:false,status:'idle'},posts:[],opened:0};
@@ -44,6 +49,9 @@ for(const language of ['en','es'])test(`ChatGPT device login coexists with Kilo 
  await page.locator('#account-usage').screenshot({path:testInfo.outputPath('chatgpt-quota-narrow.png')});
  await page.locator('#refresh-chatgpt').click();await expect(page.locator('#subscription-usage')).toContainText(language==='en'?'35% used':'35% usado');
  await page.locator('#chatgpt-logout').click();await expect(page.locator('#chatgpt-login')).toBeVisible();
+ // The logout POST renders the button before the final state refresh settles.
+ await expect(page.locator('#chatgpt-login')).toBeEnabled();
+ await expect(page.locator('#notice')).toBeHidden();
  await expect(page.locator('#org-id')).toHaveValue('e2e-team');await expect(page.locator('#account-balance')).toBeVisible();await expect(page.locator('#subscription-usage')).toHaveCount(0);
  expect(fixture.posts).toEqual(['login','refresh','logout']);
 });
