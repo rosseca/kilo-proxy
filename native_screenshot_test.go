@@ -94,7 +94,7 @@ func TestNativeScreenshots(t *testing.T) {
 		shoot(u, fmt.Sprintf("09%c-settings-%s", 'a'+i, tab), 1280, 1100)
 	}
 	// MCP servers: one per state, then the add form.
-	u.mcp = nativeMCPState{loaded: true, servers: []mcpServerView{
+	u.mcp = nativeMCPState{loaded: true, loadedAt: time.Now().Add(time.Hour), presets: availableMCPPresets([]mcpServerSettings{{ID: "atlassian"}, {ID: "github"}}), servers: []mcpServerView{
 		{ID: "atlassian", Name: "Atlassian", URL: "https://mcp.atlassian.com/v2/mcp", Enabled: true, Auth: mcpAuthOAuth, Connected: true, GatewayURL: mcpGatewayURL(8877, "atlassian")},
 		{ID: "github", Name: "GitHub", URL: "https://api.githubcopilot.com/mcp/", Enabled: true, Auth: mcpAuthToken, GatewayURL: mcpGatewayURL(8877, "github")},
 		{ID: "parapet", Name: "Parapet", URL: "https://mcp.parapet.example/mcp", Enabled: true, Auth: mcpAuthOAuth, Connected: true, Error: "The MCP session expired. Reconnect it in Kilo Proxy settings.", GatewayURL: mcpGatewayURL(8877, "parapet")},
@@ -104,6 +104,10 @@ func TestNativeScreenshots(t *testing.T) {
 	u.openMCPEditor(nil)
 	u.settingsTab = "mcp"
 	shoot(u, "09h-settings-mcp-add", 1280, 1500)
+	u.mcp.editing = ""
+	u.mcp.servers, u.mcp.presets = nil, mcpPresets
+	u.mcp.connecting = "github"
+	shoot(u, "09i-settings-mcp-presets", 1280, 1500)
 	u.mcp = nativeMCPState{loaded: true}
 	u.expanded["uxs.kilo"], u.settingsTab = true, "accounts"
 	shoot(u, "09e-settings-kilo-expanded", 1280, 1100)

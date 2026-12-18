@@ -10,6 +10,10 @@ With the gateway, Kilo Proxy is the only process that refreshes a server's sessi
 
 ## Add a server
 
+**Suggested servers** lists official hosted servers that are not configured yet: Atlassian, Linear, Notion and Sentry sign in with OAuth, so **Connect** adds the server and opens the sign-in page in one click. GitHub's authorization server does not support dynamic client registration, so **Connect** asks for a personal access token instead (**Create a token** opens GitHub). The address of a suggested server is fixed by Kilo Proxy.
+
+To add any other server:
+
 1. Open **Settings → MCP servers**.
 2. Choose **Add server**, enter a name and the server URL (HTTPS, or HTTP on this computer), then choose how it authenticates:
    - **Sign in with OAuth**: for servers that follow the MCP authorization specification. Leave the client ID empty when the server supports dynamic registration; otherwise enter the pre-registered client ID, its secret if any, and the scopes it needs.
@@ -37,6 +41,18 @@ Each server is served by the local proxy at `http://127.0.0.1:<port>/mcp/servers
 Kilo Proxy only changes entries whose name starts with `kilo_` and whose URL points at the gateway. Your own servers are never replaced or removed; if one of them already uses a `kilo_<id>` name, preparation reports a conflict instead.
 
 Not covered: Zed (Kilo Proxy edits your own Zed settings and never writes the local key into them), OpenCode 2, Claude Desktop (its configuration accepts only local servers) and Open Design. Use **Copy local URL** with the local key from **Settings → Connection** to configure them by hand.
+
+## Check that it works
+
+Every request through the gateway is written to `mcp-gateway.log` in the Kilo Proxy settings directory (`~/Library/Application Support/kilo-proxy` on macOS), rotated at 1 MiB, and shown in **Activity** when activity capture is on:
+
+```text
+2026-12-18T10:01:46Z server=atlassian http=POST rpc=tools/call tool=getJiraIssue status=200 upstream=200 refreshed=false bytes=4120 duration=812ms
+```
+
+Each line records the server, the JSON-RPC method and tool name, the status returned to the agent and the upstream status, whether the token was refreshed, and timing. Arguments, results, tokens and session IDs are never logged. `upstream=0` means the request did not reach the server; `error=` explains why.
+
+The OAuth sign-in ends on a Kilo Proxy page that confirms the connection or shows why it failed.
 
 ## Security
 

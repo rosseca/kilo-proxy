@@ -508,7 +508,7 @@ func (a *app) mcpOAuthCallback(flow *mcpLoginAttempt, w http.ResponseWriter, r *
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", mcpCallbackPageCSP)
 	if r.Method != http.MethodGet || r.URL.Path != "/callback" || r.URL.RawPath != "" || r.Host != flow.listener.Addr().String() {
 		http.NotFound(w, r)
 		return
@@ -518,27 +518,26 @@ func (a *app) mcpOAuthCallback(flow *mcpLoginAttempt, w http.ResponseWriter, r *
 	if err != nil || len(state) != 1 || !secureEqual(state[0], flow.state) ||
 		!(len(code) == 1 && code[0] != "" && len(code[0]) <= 4096 && len(denied) == 0 ||
 			len(code) == 0 && len(denied) == 1 && denied[0] != "") {
-		http.Error(w, "Invalid MCP sign-in callback.", http.StatusBadRequest)
+		writeMCPCallbackPage(w, http.StatusBadRequest, flow.server.Name, "Invalid MCP sign-in callback.")
 		return
 	}
 	if !flow.handled.CompareAndSwap(false, true) || flow.ctx.Err() != nil {
-		http.Error(w, "This MCP sign-in is no longer pending.", http.StatusConflict)
+		writeMCPCallbackPage(w, http.StatusConflict, flow.server.Name, "This MCP sign-in is no longer pending.")
 		return
 	}
 	if len(denied) == 1 {
 		const message = "MCP sign-in was denied or cancelled."
 		a.finishMCPLogin(flow, "error", message)
-		http.Error(w, message, http.StatusBadRequest)
+		writeMCPCallbackPage(w, http.StatusBadRequest, flow.server.Name, message)
 		return
 	}
 	if err := a.completeMCPLogin(flow, code[0]); err != nil {
 		a.finishMCPLogin(flow, "error", err.Error())
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeMCPCallbackPage(w, http.StatusBadRequest, flow.server.Name, err.Error())
 		return
 	}
 	a.finishMCPLogin(flow, "success", "")
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write([]byte("Signed in to the MCP server. You can close this window and return to Kilo Proxy."))
+	writeMCPCallbackPage(w, http.StatusOK, flow.server.Name, "")
 }
 
 func (a *app) completeMCPLogin(flow *mcpLoginAttempt, code string) error {

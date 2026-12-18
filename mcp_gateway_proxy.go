@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const mcpGatewayBodyLimit = 8 << 20
@@ -26,6 +27,19 @@ func (a *app) mcpGatewayHandler(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawPath != "" || r.URL.RawQuery != "" || !validMCPServerID(id) {
 		jsonError(w, http.StatusNotFound, "Unknown MCP server.")
 		return
+	}
+	entry := mcpGatewayEntryLog{Server: id, Method: r.Method}
+	start := time.Now()
+	recorder := &mcpStatusWriter{ResponseWriter: w}
+	w = recorder
+	defer func() {
+		entry.Status, entry.Bytes, entry.Duration = recorder.code(), recorder.bytes, time.Since(start)
+		a.logMCPGateway(entry)
+		a.recordMCPActivity(entry, r.URL.Path)
+	}()
+	fail := func(message string) {
+		entry.Error = message
+		mcpGatewayError(w, http.StatusBadGateway, message)
 	}
 	switch r.Method {
 	case http.MethodPost, http.MethodGet, http.MethodDelete:
@@ -51,6 +65,7 @@ func (a *app) mcpGatewayHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	entry.RPC = summarizeMCPRequest(body)
 	name := server.Name
 	if name == "" {
 		name = server.ID
@@ -64,12 +79,12 @@ func (a *app) mcpGatewayHandler(w http.ResponseWriter, r *http.Request) {
 			if !errors.Is(err, context.Canceled) {
 				a.setMCPError(server.ID, err.Error())
 			}
-			mcpGatewayError(w, http.StatusBadGateway, name+": "+err.Error())
+			fail(name + ": " + err.Error())
 			return
 		}
 		request, err := http.NewRequestWithContext(r.Context(), r.Method, server.URL, bytes.NewReader(body))
 		if err != nil {
-			mcpGatewayError(w, http.StatusBadGateway, name+": invalid MCP server URL.")
+			fail(name + ": invalid MCP server URL.")
 			return
 		}
 		for _, header := range mcpForwardRequestHeaders {
@@ -81,12 +96,13 @@ func (a *app) mcpGatewayHandler(w http.ResponseWriter, r *http.Request) {
 		if token != "" {
 			request.Header.Set("Authorization", "Bearer "+token)
 		}
+		entry.Refreshed = attempt > 0
 		response, err = a.mcpHTTPClient().Do(request)
 		if err != nil {
 			if r.Context().Err() == nil {
 				a.setMCPError(server.ID, "The MCP server could not be reached.")
 			}
-			mcpGatewayError(w, http.StatusBadGateway, name+": the MCP server could not be reached.")
+			fail(name + ": the MCP server could not be reached.")
 			return
 		}
 		// A rejected OAuth token is refreshed once; a static token is not.
@@ -96,6 +112,7 @@ func (a *app) mcpGatewayHandler(w http.ResponseWriter, r *http.Request) {
 		_ = response.Body.Close()
 	}
 	defer response.Body.Close()
+	entry.Upstream = response.StatusCode
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden && server.Auth != mcpAuthNone {
 		// Never pass WWW-Authenticate through: the harness would start its own
 		// OAuth flow against the gateway.
@@ -104,7 +121,7 @@ func (a *app) mcpGatewayHandler(w http.ResponseWriter, r *http.Request) {
 			message = "Check its access token in Kilo Proxy settings."
 		}
 		a.setMCPError(server.ID, "The MCP server rejected the credentials. "+message)
-		mcpGatewayError(w, http.StatusBadGateway, name+": the MCP server rejected the credentials. "+message)
+		fail(name + ": the MCP server rejected the credentials. " + message)
 		return
 	}
 	if response.StatusCode < 500 {
@@ -141,4 +158,41 @@ func mcpGatewayError(w http.ResponseWriter, status int, message string) {
 		"jsonrpc": "2.0", "id": nil,
 		"error": map[string]any{"code": -32001, "message": message},
 	})
+}
+
+// mcpStatusWriter records what the gateway sent to the agent for the log
+// while keeping server-sent events flushable.
+type mcpStatusWriter struct {
+	http.ResponseWriter
+	status int
+	bytes  int64
+}
+
+func (w *mcpStatusWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *mcpStatusWriter) Write(data []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	n, err := w.ResponseWriter.Write(data)
+	w.bytes += int64(n)
+	return n, err
+}
+
+func (w *mcpStatusWriter) Flush() {
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (w *mcpStatusWriter) code() int {
+	if w.status == 0 {
+		return http.StatusOK
+	}
+	return w.status
 }

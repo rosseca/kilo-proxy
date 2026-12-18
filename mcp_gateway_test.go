@@ -10,10 +10,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -476,5 +478,107 @@ func TestMCPServerSettingsValidation(t *testing.T) {
 	}
 	if got := parseMCPAuthenticateParam(`Bearer error="invalid_token", resource_metadata="https://x/.well-known/oauth-protected-resource", scope="a b"`, "resource_metadata"); got != "https://x/.well-known/oauth-protected-resource" {
 		t.Fatal(got)
+	}
+}
+
+func TestMCPCallbackPageEscapesAndBrands(t *testing.T) {
+	ok := httptest.NewRecorder()
+	writeMCPCallbackPage(ok, http.StatusOK, "Atlassian", "")
+	if ok.Code != 200 || !strings.Contains(ok.Body.String(), "Connected") || !strings.Contains(ok.Body.String(), `<svg class="logo"`) {
+		t.Fatal(ok.Body.String())
+	}
+	if ok.Header().Get("Content-Security-Policy") != mcpCallbackPageCSP || !strings.HasPrefix(ok.Header().Get("Content-Type"), "text/html") {
+		t.Fatal(ok.Header())
+	}
+	failed := httptest.NewRecorder()
+	writeMCPCallbackPage(failed, http.StatusBadRequest, "<b>x</b>", "bad <script>alert(1)</script>")
+	body := failed.Body.String()
+	if failed.Code != 400 || !strings.Contains(body, "Sign-in failed") || strings.Contains(body, "<script>alert") || strings.Contains(body, "<b>x</b>") {
+		t.Fatal(body)
+	}
+}
+
+func TestMCPPresetsConnectWithoutClientValues(t *testing.T) {
+	a := mcpTestApp(t)
+	view := adminRequest(a, "mcp/servers", "")
+	if !strings.Contains(view.Body.String(), `"id":"atlassian"`) || !strings.Contains(view.Body.String(), `"presets"`) {
+		t.Fatal(view.Body.String())
+	}
+	// The address comes from the preset list even if the client sends another one.
+	saved := adminRequest(a, "mcp/servers/save", `{"preset":"atlassian","url":"https://evil.example/mcp","auth":"none"}`)
+	if saved.Code != 200 {
+		t.Fatal(saved.Body.String())
+	}
+	a.mu.Lock()
+	server, ok := a.mcpServerLocked("atlassian")
+	a.mu.Unlock()
+	if !ok || server.URL != "https://mcp.atlassian.com/v2/mcp" || server.Auth != mcpAuthOAuth {
+		t.Fatalf("%+v", server)
+	}
+	if strings.Contains(adminRequest(a, "mcp/servers", "").Body.String(), `"presets":[{"id":"atlassian"`) {
+		t.Fatal("configured preset still offered")
+	}
+	if again := adminRequest(a, "mcp/servers/save", `{"preset":"atlassian"}`); again.Code != 400 {
+		t.Fatal("preset added twice")
+	}
+	if token := adminRequest(a, "mcp/servers/save", `{"preset":"github"}`); token.Code != 400 {
+		t.Fatal("token preset saved without a token")
+	}
+	if unknown := adminRequest(a, "mcp/servers/save", `{"preset":"nope"}`); unknown.Code != 400 {
+		t.Fatal("unknown preset accepted")
+	}
+}
+
+func TestSummarizeMCPRequest(t *testing.T) {
+	single := summarizeMCPRequest([]byte(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"getJiraIssue","arguments":{"issueIdOrKey":"SECRET-1"}}}`))
+	if single.label() != "tools/call getJiraIssue" {
+		t.Fatal(single.label())
+	}
+	batch := summarizeMCPRequest([]byte(`[{"method":"tools/list"},{"method":"notifications/initialized"}]`))
+	if batch.label() != "tools/list,notifications/initialized" {
+		t.Fatal(batch.label())
+	}
+	if summarizeMCPRequest([]byte("not json")).label() != "" || summarizeMCPRequest(nil).label() != "" {
+		t.Fatal("invalid bodies must give an empty summary")
+	}
+	line := mcpGatewayEntryLog{Server: "a", Method: "POST", RPC: mcpRPCSummary{Methods: []string{"x\ny"}}}.line(time.Unix(0, 0))
+	if strings.Count(line, "\n") != 0 {
+		t.Fatal(line)
+	}
+}
+
+func TestMCPGatewayLogsCallsWithoutArguments(t *testing.T) {
+	a := mcpTestApp(t)
+	a.captureEnabled = true
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"content":[]}}`))
+	}))
+	defer upstream.Close()
+	if saved := adminRequest(a, "mcp/servers/save", `{"name":"Jira","url":"`+upstream.URL+`/mcp","auth":"token","token":"tok_secret"}`); saved.Code != 200 {
+		t.Fatal(saved.Body.String())
+	}
+	call := mcpGatewayCall(a, "jira", a.config.LocalKey, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getJiraIssue","arguments":{"issueIdOrKey":"FXSS-1908"}}}`)
+	if call.Code != 200 {
+		t.Fatal(call.Body.String())
+	}
+	data, err := os.ReadFile(filepath.Join(a.dir, mcpGatewayLogName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	if !strings.Contains(log, "server=jira http=POST rpc=tools/call tool=getJiraIssue status=200 upstream=200") {
+		t.Fatal(log)
+	}
+	for _, secret := range []string{"FXSS-1908", "tok_secret", a.config.LocalKey} {
+		if strings.Contains(log, secret) {
+			t.Fatalf("log contains %q: %s", secret, log)
+		}
+	}
+	a.mu.Lock()
+	events := slices.Clone(a.events)
+	a.mu.Unlock()
+	if len(events) == 0 || events[0].Path != "/mcp/servers/jira · tools/call getJiraIssue" || events[0].Status != 200 {
+		t.Fatalf("%+v", events)
 	}
 }

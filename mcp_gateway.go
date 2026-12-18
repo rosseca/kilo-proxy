@@ -374,7 +374,7 @@ func (a *app) mcpServersView() map[string]any {
 		a.mcp.mu.Unlock()
 		views = append(views, view)
 	}
-	return map[string]any{"servers": views, "login": a.mcpLoginViewSnapshot()}
+	return map[string]any{"servers": views, "presets": availableMCPPresets(list), "login": a.mcpLoginViewSnapshot()}
 }
 
 func (a *app) mcpAPI(w http.ResponseWriter, r *http.Request) {
@@ -414,6 +414,8 @@ type mcpServerInput struct {
 	ClientID     string   `json:"clientId,omitempty"`
 	ClientSecret string   `json:"clientSecret,omitempty"`
 	Token        string   `json:"token,omitempty"`
+	// Preset adds a well-known server from mcpPresets; see applyMCPPreset.
+	Preset string `json:"preset,omitempty"`
 }
 
 // mcpServerIDFrom derives a stable ID from a name or host, e.g. "Atlassian" or
@@ -468,6 +470,9 @@ func (a *app) saveMCPServerHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) saveMCPServer(input mcpServerInput) (string, error) {
+	if err := applyMCPPreset(&input); err != nil {
+		return "", err
+	}
 	u, err := normalizeMCPServerURL(input.URL)
 	if err != nil {
 		return "", err
@@ -494,6 +499,9 @@ func (a *app) saveMCPServer(input mcpServerInput) (string, error) {
 	} else {
 		if len(list) >= mcpGatewayMaxServers {
 			return "", errors.New("Too many MCP servers.")
+		}
+		if input.Preset != "" && !slices.ContainsFunc(availableMCPPresets(list), func(p mcpPreset) bool { return p.ID == input.Preset }) {
+			return "", errors.New(input.Name + " is already in your MCP servers.")
 		}
 		server = mcpServerSettings{
 			ID: mcpServerIDFrom(input.Name, u, func(id string) bool {

@@ -16,7 +16,10 @@ import (
 
 type nativeMCPState struct {
 	loaded           bool
+	loadedAt         time.Time
 	servers          []mcpServerView
+	presets          []mcpPreset
+	connecting       string // Token preset whose token field is open.
 	login            mcpLoginView
 	authorizationURL string
 	editing          string // "", "new" or a server ID.
@@ -25,6 +28,8 @@ type nativeMCPState struct {
 
 type nativeMCPResponse struct {
 	Servers          []mcpServerView `json:"servers"`
+	Presets          []mcpPreset     `json:"presets"`
+	Saved            string          `json:"saved"`
 	Login            mcpLoginView    `json:"login"`
 	AuthorizationURL string          `json:"authorizationURL"`
 	Imported         []string        `json:"imported"`
@@ -34,7 +39,7 @@ type nativeMCPResponse struct {
 func (u *nativeUI) acceptMCP(raw json.RawMessage) nativeMCPResponse {
 	var response nativeMCPResponse
 	if json.Unmarshal(raw, &response) == nil {
-		u.mcp.servers, u.mcp.login, u.mcp.loaded = response.Servers, response.Login, true
+		u.mcp.servers, u.mcp.presets, u.mcp.login, u.mcp.loaded = response.Servers, response.Presets, response.Login, true
 		if response.Login.Status != "pending" {
 			u.mcp.authorizationURL = ""
 		}
@@ -46,6 +51,7 @@ func (u *nativeUI) loadMCP() {
 	if u.busy["GET"+mcpServersEndpoint] {
 		return
 	}
+	u.mcp.loadedAt = time.Now()
 	u.clientRequest("GET", mcpServersEndpoint, nil, func(raw json.RawMessage, err error) {
 		// A failed load is not retried on every frame; the next action or a
 		// pending sign-in loads the list again.
@@ -260,7 +266,9 @@ func (u *nativeUI) mcpServerRow(server mcpServerView, editable bool) layout.Widg
 }
 
 func (u *nativeUI) mcpServersPanel() layout.Widget {
-	if !u.mcp.loaded {
+	// Reload while the section is on screen so servers added or signed in
+	// elsewhere (browser panel, headless API) show up without a restart.
+	if !u.mcp.loaded || time.Since(u.mcp.loadedAt) > mcpPanelRefresh {
 		u.loadMCP()
 	}
 	u.pollMCPLogin()
@@ -268,6 +276,11 @@ func (u *nativeUI) mcpServersPanel() layout.Widget {
 	rows := []layout.Widget{}
 	for _, server := range u.mcp.servers {
 		rows = append(rows, u.mcpServerRow(server, editable))
+	}
+	if len(u.mcp.servers) == 0 {
+		rows = append(rows, u.uxsRow(u.tr("No servers yet", "Aún no hay servidores"), "", u.uxsValue(u.uxsPlain(u.tr(
+			"Connect a suggested server below or add your own.",
+			"Conecta uno de los servidores sugeridos o añade el tuyo."))), nil, nil))
 	}
 	var add layout.Widget
 	if u.mcp.editing == "new" {
@@ -293,5 +306,72 @@ func (u *nativeUI) mcpServersPanel() layout.Widget {
 		),
 		add,
 	))
-	return u.uxsBlock(u.tr("MCP servers", "Servidores MCP"), u.tr("shared with your agents", "compartidos con tus agentes"), rows...)
+	blocks := []layout.Widget{u.uxsBlock(u.tr("MCP servers", "Servidores MCP"), u.tr("shared with your agents", "compartidos con tus agentes"), rows...)}
+	if len(u.mcp.presets) > 0 {
+		suggested := []layout.Widget{}
+		for _, preset := range u.mcp.presets {
+			suggested = append(suggested, u.mcpPresetRow(preset, editable))
+		}
+		blocks = append(blocks, u.uxsBlock(u.tr("Suggested servers", "Servidores sugeridos"), u.tr("one click to connect", "conéctalos con un clic"), suggested...))
+	}
+	return u.column(blocks...)
+}
+
+const mcpPanelRefresh = 5 * time.Second
+
+// connectMCPPreset adds a preset and, for OAuth presets, opens the sign-in
+// page straight away so connecting takes a single click.
+func (u *nativeUI) connectMCPPreset(preset mcpPreset) {
+	payload := map[string]string{"preset": preset.ID}
+	if preset.Auth == mcpAuthToken {
+		token := strings.TrimSpace(u.value("mcp.preset.token." + preset.ID))
+		if token == "" {
+			u.setNotice(nativeToneWarning, u.tr("Paste the access token first.", "Pega primero el token de acceso."))
+			return
+		}
+		payload["token"] = token
+	}
+	u.postMCP(mcpServerSaveEndpoint, payload, func(response nativeMCPResponse) {
+		u.setValue("mcp.preset.token."+preset.ID, "")
+		u.mcp.connecting = ""
+		if preset.Auth == mcpAuthOAuth && response.Saved != "" {
+			u.startMCPLogin(response.Saved)
+			return
+		}
+		u.setNotice(nativeToneSuccess, preset.Name+u.tr(" connected. Prepared agents were updated.", " conectado. Se actualizaron los agentes preparados."))
+	})
+}
+
+func (u *nativeUI) mcpPresetRow(preset mcpPreset, editable bool) layout.Widget {
+	busy := u.mcp.login.Status == "pending"
+	var panel layout.Widget
+	actions := []layout.Widget{}
+	if preset.Auth == mcpAuthToken {
+		if u.mcp.connecting == preset.ID {
+			buttons := []layout.Widget{u.disabled(editable, u.primaryButton("mcp.preset.save."+preset.ID, u.tr("Connect", "Conectar"), func() { u.connectMCPPreset(preset) }))}
+			if preset.TokenURL != "" {
+				link := preset.TokenURL
+				buttons = append(buttons, u.button("mcp.preset.token-link."+preset.ID, u.tr("Create a token", "Crear un token"), func() { u.openValidatedExternalURL(link) }))
+			}
+			buttons = append(buttons, u.button("mcp.preset.cancel."+preset.ID, u.tr("Cancel", "Cancelar"), func() { u.mcp.connecting = "" }))
+			panel = u.column(
+				u.disabled(editable, u.field("mcp.preset.token."+preset.ID, u.tr("Access token", "Token de acceso"), "github_pat_…", true)),
+				u.note(u.tr("Kilo Proxy keeps the token in the system credential store; agents never see it.", "Kilo Proxy guarda el token en el almacén de credenciales del sistema; los agentes nunca lo ven.")),
+				u.pills(buttons...),
+			)
+		} else {
+			actions = append(actions, u.disabled(editable, u.primaryButton("mcp.preset."+preset.ID, u.tr("Connect", "Conectar"), func() { u.mcp.connecting = preset.ID })))
+		}
+	} else {
+		actions = append(actions, u.disabled(editable && !busy, u.primaryButton("mcp.preset."+preset.ID, u.tr("Connect", "Conectar"), func() { u.connectMCPPreset(preset) })))
+	}
+	how := u.tr("Sign in with your account", "Inicia sesión con tu cuenta")
+	if preset.Auth == mcpAuthToken {
+		how = u.tr("Personal access token", "Token de acceso personal")
+	}
+	var actionRow layout.Widget
+	if len(actions) > 0 {
+		actionRow = u.uxsActions(actions...)
+	}
+	return u.uxsRow(preset.Name, preset.Description, u.uxsValue(u.uxsPlain(how)), actionRow, panel)
 }
