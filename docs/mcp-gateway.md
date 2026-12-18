@@ -1,6 +1,6 @@
 # Shared MCP servers
 
-Kilo Proxy can hold the connection to your remote MCP servers (Atlassian, GitHub, internal servers…) and share it with every agent it prepares. You sign in once in Kilo Proxy; the agents never run their own OAuth flow.
+Kilo Proxy can share a remote MCP connection across supported agent profiles. Sign in once in Kilo Proxy to let those profiles use the same session.
 
 ## Why
 
@@ -24,11 +24,11 @@ To add any other server:
    - **Access token**: a fixed bearer token, for example a GitHub personal access token.
    - **No authentication**.
 3. For OAuth servers choose **Sign in** and finish in the browser.
-4. Open or prepare your agents from Kilo Proxy. Agents that are already prepared are updated immediately; restart a running agent so it reloads its MCP configuration.
+4. Open or prepare your agents from Kilo Proxy. Prepare the workspace again for T3 Code or Synara. Restart running agents to reload their configuration.
 
 **Import from Codex** copies the remote servers of `~/.codex/config.toml` (URL, scopes, OAuth client and bearer tokens). Local (`command`) servers are not imported: they already run on this computer. Sign in to each imported OAuth server afterwards.
 
-Turn off **Share with agents** to remove a server from every agent without deleting it.
+Turn off **Share with agents** to stop serving a connection without deleting it. Prepare the affected profiles again if an update warning appears.
 
 ## What is configured
 
@@ -37,7 +37,7 @@ Each server is served by the local proxy at `http://127.0.0.1:<port>/mcp/servers
 | Agent | File | Entry |
 | --- | --- | --- |
 | Codex Desktop and Codex CLI | `config.toml` of the Kilo profile | `[mcp_servers.kilo_<id>]` with `bearer_token_env_var = "KILO_LOCAL_API_KEY"` |
-| T3 Code and Synara | their private Codex home | same as Codex, written on the next preparation |
+| T3 Code and Synara | their private Kilo Codex home | same as Codex, written on the next preparation |
 | Claude Code | `~/.claude-kilo/.claude.json` | `mcpServers.kilo_<id>` (`type: http`) |
 | OpenCode | `~/.opencode-kilo/opencode.json` | `mcp.kilo_<id>` (`type: remote`) |
 | Oh My Pi | `mcp.json` of the Kilo profile | `mcpServers.kilo_<id>` (`type: http`) |
@@ -45,6 +45,10 @@ Each server is served by the local proxy at `http://127.0.0.1:<port>/mcp/servers
 Kilo Proxy only changes entries whose name starts with `kilo_` and whose URL points at the gateway. Your own servers are never replaced or removed; if one of them already uses a `kilo_<id>` name, preparation reports a conflict instead.
 
 Not covered: Zed (Kilo Proxy edits your own Zed settings and never writes the local key into them), OpenCode 2, Claude Desktop (its configuration accepts only local servers) and Open Design. Use **Copy local URL** with the local key from **Settings → Connection** to configure them by hand.
+
+## Discover tools in Codex
+
+Prepare the Kilo profile again and start a new thread with a model that supports tools. Ask Codex to find a tool from a connected server. Kilo Proxy adapts client-side tool search for gateways that drop it. Codex can then request the matching definitions instead of sending the whole catalog on each turn. The search bridge also works with your existing MCP servers without adding them to the shared gateway.
 
 ## Check that it works
 
@@ -62,10 +66,13 @@ The OAuth sign-in ends on a Kilo Proxy page that confirms the connection or show
 
 ## Security
 
-- Tokens, client secrets and access tokens are stored only in the system credential store, never in `settings.json` or agent files. Agents receive the local key, not the server credentials.
+- Share the local key only with trusted applications. A holder can use all enabled shared servers. Some private agent configurations contain that key. Keep them private.
+- Use the dedicated credential fields. URLs are saved in settings and must contain no secrets.
+- The desktop gateway stores upstream credentials in the system credential store. Headless profiles use private files protected by OS permissions, without encryption.
+- OAuth requires matching resource and issuer metadata and advertised PKCE S256 support. If discovery fails, check those settings with the server operator.
 - The gateway forwards only the MCP transport headers (`Content-Type`, `Accept`, `Mcp-Session-Id`, `Mcp-Protocol-Version`, `Last-Event-ID`); cookies and other headers stay local. It never follows redirects.
 - When a session can no longer be refreshed, agents get an error asking you to reconnect the server in Kilo Proxy, and the server shows **Needs attention** in Settings.
 
 ## Related fix
 
-Kilo Codex profiles now set `mcp_oauth_credentials_store = "file"`. MCP servers configured directly in a Kilo Codex profile keep their tokens in that profile instead of sharing the system keyring entry with the regular Codex home. This alone stops the two Codex installations from invalidating each other; sign in to those servers once more after updating.
+Kilo Codex profiles now set `mcp_oauth_credentials_store = "file"`. MCP servers configured directly in a Kilo Codex profile keep their tokens in that profile instead of sharing the system keyring entry with the regular Codex home. Sign in to those servers once more after updating.

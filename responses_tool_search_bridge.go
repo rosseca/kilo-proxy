@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -25,6 +24,8 @@ import (
 type toolSearchBridge struct {
 	name     string         // Function name used upstream.
 	original map[string]any // The client's tool_search declaration.
+	choice   map[string]any // Original reference in a forced or allowed tool choice.
+	hoisted  map[string]bool
 	items    map[string]bool
 }
 
@@ -55,12 +56,18 @@ func prepareToolSearchBridge(r *http.Request) (*toolSearchBridge, error) {
 	if len(data) > bridgeLimit {
 		return nil, &http.MaxBytesError{Limit: bridgeLimit}
 	}
+	// Most requests have no client-side search. Avoid decoding the entire
+	// conversation again unless a declaration (possibly escaped) is present.
+	if !bytes.Contains(data, []byte(`"tool_search"`)) && !bytes.Contains(data, []byte(`\u`)) {
+		return nil, nil
+	}
 	doc, err := decodeObject(data)
 	if err != nil {
 		return nil, nil
 	}
-	// The ChatGPT backend runs tool_search natively.
-	if strings.HasPrefix(stringValue(doc["model"]), "chatgpt/") {
+	// Only adapt Kilo Gateway. Subscription and LiteLLM routes handle their own tools.
+	model := stringValue(doc["model"])
+	if strings.HasPrefix(model, "chatgpt/") || strings.HasPrefix(model, liteLLMModelPrefix) {
 		return nil, nil
 	}
 	tools, _ := doc["tools"].([]any)
@@ -79,13 +86,37 @@ func prepareToolSearchBridge(r *http.Request) (*toolSearchBridge, error) {
 	if index < 0 {
 		return nil, nil
 	}
-	b := &toolSearchBridge{original: object(tools[index]), items: make(map[string]bool)}
+	b := &toolSearchBridge{original: object(tools[index]), items: make(map[string]bool), hoisted: make(map[string]bool)}
+	// Reserve historical call names as well as declarations. Without any
+	// namespaces, the namespace bridge leaves flat discoveries in history.
+	// Hoist them before assigning the search alias so a real tool named
+	// tool_search can still be called, including on subsequent turns.
+	input, _ := doc["input"].([]any)
+	rewritten := append([]any{}, tools...)
+	retired := make(map[string]bool)
+	for _, value := range input {
+		item := object(value)
+		if namespaceCallKind(item) != "" && stringValue(item["namespace"]) == "" {
+			retired[stringValue(item["name"])] = true
+		}
+		if stringValue(item["execution"]) == "server" {
+			continue
+		}
+		for _, raw := range responsesToolSearchOutputTools(item) {
+			tool := object(raw)
+			kind, name := stringValue(tool["type"]), stringValue(tool["name"])
+			if (kind == "function" || kind == "custom") && name != "" && !declared[name] {
+				declared[name], b.hoisted[name] = true, true
+				rewritten = append(rewritten, tool)
+			}
+		}
+	}
 	for i := 0; ; i++ {
 		name := "tool_search"
 		if i > 0 {
 			name = "kilo_tool_search_" + strconv.Itoa(i)
 		}
-		if !declared[name] {
+		if !declared[name] && !retired[name] {
 			b.name = name
 			break
 		}
@@ -98,12 +129,13 @@ func prepareToolSearchBridge(r *http.Request) (*toolSearchBridge, error) {
 	if description == "" {
 		description = "Search for deferred tools, including MCP tools, by keyword. Call the tools it returns directly afterwards."
 	}
-	rewritten := append([]any{}, tools...)
 	rewritten[index] = map[string]any{"type": "function", "name": b.name, "description": description, "parameters": parameters}
 
-	input, _ := doc["input"].([]any)
 	for i, value := range input {
 		item := object(value)
+		if stringValue(item["execution"]) == "server" {
+			continue
+		}
 		switch stringValue(item["type"]) {
 		case "tool_search_call":
 			arguments := item["arguments"]
@@ -126,11 +158,6 @@ func prepareToolSearchBridge(r *http.Request) (*toolSearchBridge, error) {
 					continue
 				}
 				names = append(names, name)
-				// Declare flat discoveries the namespace bridge did not hoist.
-				if kind := stringValue(tool["type"]); (kind == "function" || kind == "custom") && !declared[name] {
-					declared[name] = true
-					rewritten = append(rewritten, tool)
-				}
 			}
 			output := "No matching tools were found."
 			if len(names) > 0 {
@@ -140,9 +167,7 @@ func prepareToolSearchBridge(r *http.Request) (*toolSearchBridge, error) {
 		}
 	}
 	doc["tools"] = rewritten
-	if choice := object(doc["tool_choice"]); choice != nil && stringValue(choice["type"]) == "tool_search" {
-		doc["tool_choice"] = map[string]any{"type": "function", "name": b.name}
-	}
+	b.rewriteChoice(object(doc["tool_choice"]), false)
 	changed, err := json.Marshal(doc)
 	if err != nil {
 		return nil, err
@@ -156,15 +181,40 @@ func prepareToolSearchBridge(r *http.Request) (*toolSearchBridge, error) {
 	return b, nil
 }
 
+func (b *toolSearchBridge) rewriteChoice(choice map[string]any, restore bool) {
+	switch stringValue(choice["type"]) {
+	case "allowed_tools":
+		refs, _ := choice["tools"].([]any)
+		for _, ref := range refs {
+			b.rewriteChoice(object(ref), restore)
+		}
+	case "tool_search":
+		if !restore && stringValue(choice["execution"]) != "server" {
+			b.choice = namespaceCopyObject(choice)
+			clear(choice)
+			choice["type"], choice["name"] = "function", b.name
+		}
+	case "function":
+		if restore && choice["name"] == b.name && b.choice != nil && stringValue(choice["namespace"]) == "" {
+			clear(choice)
+			for key, value := range b.choice {
+				choice[key] = value
+			}
+		}
+	}
+}
+
 // restoreItem turns the upstream function call back into tool_search_call.
 // It reports whether the item belonged to the bridge.
 func (b *toolSearchBridge) restoreItem(item map[string]any) bool {
-	if item == nil || stringValue(item["type"]) != "function_call" || stringValue(item["name"]) != b.name {
+	if item == nil || stringValue(item["type"]) != "function_call" || stringValue(item["name"]) != b.name || stringValue(item["namespace"]) != "" {
 		return false
 	}
-	var arguments any = map[string]any{}
+	arguments := map[string]any{}
 	if raw := stringValue(item["arguments"]); strings.TrimSpace(raw) != "" {
-		if json.Unmarshal([]byte(raw), &arguments) != nil {
+		if parsed, err := decodeObject([]byte(raw)); err == nil {
+			arguments = parsed
+		} else {
 			arguments = map[string]any{"query": raw}
 		}
 	}
@@ -185,17 +235,25 @@ func (b *toolSearchBridge) restoreItem(item map[string]any) bool {
 }
 
 func (b *toolSearchBridge) restoreResponse(response map[string]any) {
+	b.rewriteChoice(object(response["tool_choice"]), true)
 	output, _ := response["output"].([]any)
 	for _, value := range output {
 		b.restoreItem(object(value))
 	}
 	if tools, ok := response["tools"].([]any); ok {
-		for i, value := range tools {
+		restored := tools[:0]
+		for _, value := range tools {
 			tool := object(value)
-			if stringValue(tool["type"]) == "function" && stringValue(tool["name"]) == b.name {
-				tools[i] = b.original
+			kind, name := stringValue(tool["type"]), stringValue(tool["name"])
+			if (kind == "function" || kind == "custom") && b.hoisted[name] {
+				continue
 			}
+			if kind == "function" && name == b.name {
+				value = b.original
+			}
+			restored = append(restored, value)
 		}
+		response["tools"] = restored
 	}
 }
 
@@ -211,7 +269,7 @@ func (b *toolSearchBridge) transformEvent(data []byte) ([]byte, error) {
 	}
 	kind := stringValue(event["type"])
 	if strings.HasPrefix(kind, "response.function_call_arguments.") {
-		if b.items[stringValue(event["item_id"])] || stringValue(event["name"]) == b.name {
+		if b.items[stringValue(event["item_id"])] || stringValue(event["name"]) == b.name && stringValue(event["namespace"]) == "" {
 			return nil, nil
 		}
 		return data, nil
@@ -228,63 +286,7 @@ func (b *toolSearchBridge) transformEvent(data []byte) ([]byte, error) {
 }
 
 func (b *toolSearchBridge) transformSSE(source io.Reader, destination io.Writer) error {
-	scanner := bufio.NewScanner(source)
-	scanner.Buffer(make([]byte, 4096), bridgeLimit)
-	var lines []string
-	flush := func() error {
-		if len(lines) == 0 {
-			return nil
-		}
-		var payload []string
-		for _, line := range lines {
-			if strings.HasPrefix(line, "data:") {
-				payload = append(payload, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
-			}
-		}
-		if len(payload) == 0 {
-			_, err := io.WriteString(destination, strings.Join(lines, "\n")+"\n\n")
-			return err
-		}
-		changed, err := b.transformEvent([]byte(strings.Join(payload, "\n")))
-		if err != nil {
-			return err
-		}
-		if changed == nil {
-			return nil
-		}
-		wroteData := false
-		for _, line := range lines {
-			if strings.HasPrefix(line, "data:") {
-				if !wroteData {
-					if _, err := io.WriteString(destination, "data: "+string(changed)+"\n"); err != nil {
-						return err
-					}
-					wroteData = true
-				}
-				continue
-			}
-			if _, err := io.WriteString(destination, line+"\n"); err != nil {
-				return err
-			}
-		}
-		_, err = io.WriteString(destination, "\n")
-		return err
-	}
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			if err := flush(); err != nil {
-				return err
-			}
-			lines = nil
-		} else {
-			lines = append(lines, line)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return err
-	}
-	return flush()
+	return transformResponsesSSE(source, destination, b.transformEvent)
 }
 
 func (b *toolSearchBridge) adaptResponse(r *http.Response) error {
@@ -326,6 +328,9 @@ func (b *toolSearchBridge) adaptResponse(r *http.Response) error {
 	raw, err = json.Marshal(doc)
 	if err != nil {
 		return err
+	}
+	if len(raw) > bridgeLimit {
+		return errors.New("adapted response exceeds tool search bridge limit")
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	r.ContentLength = int64(len(raw))

@@ -14,7 +14,11 @@ import (
 // Settings → MCP servers: the desktop front end of the MCP gateway. It uses
 // the same admin API as the browser panel and headless clients.
 
+// A colon cannot occur in a saved server ID (including one named "new").
+const mcpNewServerEditor = ":new"
+
 type nativeMCPState struct {
+	revision         uint64
 	loaded           bool
 	loadedAt         time.Time
 	servers          []mcpServerView
@@ -22,7 +26,7 @@ type nativeMCPState struct {
 	connecting       string // Token preset whose token field is open.
 	login            mcpLoginView
 	authorizationURL string
-	editing          string // "", "new" or a server ID.
+	editing          string // "", mcpNewServerEditor or a server ID.
 	pollScheduled    bool
 }
 
@@ -52,7 +56,12 @@ func (u *nativeUI) loadMCP() {
 		return
 	}
 	u.mcp.loadedAt = time.Now()
+	revision := u.mcp.revision
 	u.clientRequest("GET", mcpServersEndpoint, nil, func(raw json.RawMessage, err error) {
+		// A response started before a write must not undo the newer view.
+		if revision != u.mcp.revision {
+			return
+		}
 		// A failed load is not retried on every frame; the next action or a
 		// pending sign-in loads the list again.
 		u.mcp.loaded = true
@@ -71,12 +80,13 @@ func (u *nativeUI) postMCP(path string, payload any, done func(nativeMCPResponse
 			u.loadMCP()
 			return
 		}
+		u.mcp.revision++
 		response := u.acceptMCP(raw)
-		if response.Warning != "" {
-			u.setNotice(nativeToneWarning, response.Warning)
-		}
 		if done != nil {
 			done(response)
+		}
+		if response.Warning != "" {
+			u.setNotice(nativeToneWarning, response.Warning)
 		}
 	})
 }
@@ -114,7 +124,7 @@ func (u *nativeUI) openMCPEditor(server *mcpServerView) {
 		u.setValue("mcp.edit."+field, "")
 	}
 	u.setValue("mcp.edit.auth", mcpAuthOAuth)
-	u.mcp.editing = "new"
+	u.mcp.editing = mcpNewServerEditor
 	if server != nil {
 		u.mcp.editing = server.ID
 		u.setValue("mcp.edit.name", server.Name)
@@ -125,6 +135,12 @@ func (u *nativeUI) openMCPEditor(server *mcpServerView) {
 	}
 }
 
+func (u *nativeUI) closeMCPEditor() {
+	u.mcp.editing = ""
+	u.setValue("mcp.edit.token", "")
+	u.setValue("mcp.edit.clientSecret", "")
+}
+
 func (u *nativeUI) saveMCPEditor() {
 	address := strings.TrimSpace(u.value("mcp.edit.url"))
 	if address == "" {
@@ -133,7 +149,7 @@ func (u *nativeUI) saveMCPEditor() {
 	}
 	auth := u.value("mcp.edit.auth")
 	payload := map[string]any{"name": strings.TrimSpace(u.value("mcp.edit.name")), "url": address, "auth": auth}
-	if u.mcp.editing != "new" {
+	if u.mcp.editing != mcpNewServerEditor {
 		payload["id"] = u.mcp.editing
 	}
 	switch auth {
@@ -151,9 +167,7 @@ func (u *nativeUI) saveMCPEditor() {
 		}
 	}
 	u.postMCP(mcpServerSaveEndpoint, payload, func(response nativeMCPResponse) {
-		u.mcp.editing = ""
-		u.setValue("mcp.edit.token", "")
-		u.setValue("mcp.edit.clientSecret", "")
+		u.closeMCPEditor()
 		if response.Warning == "" {
 			u.setNotice(nativeToneSuccess, u.tr("MCP server saved. Prepared agents were updated.", "Servidor MCP guardado. Se actualizaron los agentes preparados."))
 		}
@@ -174,7 +188,7 @@ func (u *nativeUI) mcpEditor(editable bool, existing *mcpServerView) layout.Widg
 	switch auth {
 	case mcpAuthToken:
 		hint := ""
-		if existing != nil && existing.HasSecret {
+		if existing != nil && existing.Auth == mcpAuthToken && existing.HasSecret && existing.URL == strings.TrimSpace(u.value("mcp.edit.url")) {
 			hint = u.tr("Leave blank to keep the saved token", "Deja vacío para conservar el token guardado")
 		}
 		fields = append(fields, u.disabled(editable, u.field("mcp.edit.token", u.tr("Access token", "Token de acceso"), hint, true)))
@@ -188,7 +202,7 @@ func (u *nativeUI) mcpEditor(editable bool, existing *mcpServerView) layout.Widg
 	}
 	fields = append(fields, u.pills(
 		u.disabled(editable, u.primaryButton("mcp.edit.save", u.tr("Save", "Guardar"), u.saveMCPEditor)),
-		u.disabled(editable, u.button("mcp.edit.cancel", u.tr("Cancel", "Cancelar"), func() { u.mcp.editing = "" })),
+		u.disabled(editable, u.button("mcp.edit.cancel", u.tr("Cancel", "Cancelar"), u.closeMCPEditor)),
 	))
 	return u.column(fields...)
 }
@@ -232,7 +246,11 @@ func (u *nativeUI) mcpServerRow(server mcpServerView, editable bool) layout.Widg
 		})))
 	}
 	actions = append(actions, u.disabled(editable, u.dangerButton("mcp.delete."+server.ID, u.tr("Remove", "Quitar"), func() {
-		u.postMCP(mcpServerDeleteEndpoint, map[string]string{"id": server.ID}, nil)
+		u.postMCP(mcpServerDeleteEndpoint, map[string]string{"id": server.ID}, func(nativeMCPResponse) {
+			if u.mcp.editing == server.ID {
+				u.closeMCPEditor()
+			}
+		})
 	})))
 	value = append(value, u.pills(actions...))
 	var below []layout.Widget
@@ -262,7 +280,7 @@ func (u *nativeUI) mcpServerRow(server mcpServerView, editable bool) layout.Widg
 	if name == "" {
 		name = server.ID
 	}
-	return u.uxsRow(name, "kilo_"+strings.ReplaceAll(server.ID, "-", "_"), u.column(value...), nil, panel)
+	return u.uxsRow(name, mcpGatewayEntryName(server.ID), u.column(value...), nil, panel)
 }
 
 func (u *nativeUI) mcpServersPanel() layout.Widget {
@@ -272,7 +290,7 @@ func (u *nativeUI) mcpServersPanel() layout.Widget {
 		u.loadMCP()
 	}
 	u.pollMCPLogin()
-	editable := !u.busy["POST"+mcpServerSaveEndpoint] && !u.busy["POST"+mcpServerDeleteEndpoint] && !u.busy["POST"+mcpLoginEndpoint] && !u.busy["POST"+mcpImportEndpoint]
+	editable := !u.busy["POST"+mcpServerSaveEndpoint] && !u.busy["POST"+mcpServerDeleteEndpoint] && !u.busy["POST"+mcpLoginEndpoint] && !u.busy["POST"+mcpImportEndpoint] && !u.busy["POST"+mcpLogoutEndpoint] && !u.busy["POST"+mcpLoginCancelEndpoint]
 	rows := []layout.Widget{}
 	for _, server := range u.mcp.servers {
 		rows = append(rows, u.mcpServerRow(server, editable))
@@ -283,17 +301,17 @@ func (u *nativeUI) mcpServersPanel() layout.Widget {
 			"Conecta uno de los servidores sugeridos o añade el tuyo."))), nil, nil))
 	}
 	var add layout.Widget
-	if u.mcp.editing == "new" {
+	if u.mcp.editing == mcpNewServerEditor {
 		add = u.mcpEditor(editable, nil)
 	}
 	rows = append(rows, u.uxsRow(
 		u.tr("Add a server", "Añadir un servidor"),
 		u.tr("Remote MCP servers over HTTPS", "Servidores MCP remotos por HTTPS"),
 		u.uxsValue(u.uxsPlain(u.tr(
-			"Kilo Proxy signs in once and shares the server with every agent it prepares: Codex, Claude Code, OpenCode, Oh My Pi, T3 Code and Synara.",
-			"Kilo Proxy inicia sesión una vez y comparte el servidor con todos los agentes que prepara: Codex, Claude Code, OpenCode, Oh My Pi, T3 Code y Synara."))),
+			"Sign in once for Codex, Claude Code, OpenCode 1 and Oh My Pi. Prepare T3 Code or Synara again to update their Kilo Codex profiles.",
+			"Inicia sesión una vez para Codex, Claude Code, OpenCode 1 y Oh My Pi. Vuelve a preparar T3 Code o Synara para actualizar sus perfiles de Codex con Kilo."))),
 		u.uxsActions(
-			u.disabled(editable && u.mcp.editing != "new", u.button("mcp.add", u.tr("Add server", "Añadir servidor"), func() { u.openMCPEditor(nil) })),
+			u.disabled(editable && u.mcp.editing != mcpNewServerEditor, u.button("mcp.add", u.tr("Add server", "Añadir servidor"), func() { u.openMCPEditor(nil) })),
 			u.disabled(editable, u.button("mcp.import", u.tr("Import from Codex", "Importar de Codex"), func() {
 				u.postMCP(mcpImportEndpoint, map[string]any{}, func(response nativeMCPResponse) {
 					if len(response.Imported) == 0 {
@@ -353,7 +371,7 @@ func (u *nativeUI) mcpPresetRow(preset mcpPreset, editable bool) layout.Widget {
 				link := preset.TokenURL
 				buttons = append(buttons, u.button("mcp.preset.token-link."+preset.ID, u.tr("Create a token", "Crear un token"), func() { u.openValidatedExternalURL(link) }))
 			}
-			buttons = append(buttons, u.button("mcp.preset.cancel."+preset.ID, u.tr("Cancel", "Cancelar"), func() { u.mcp.connecting = "" }))
+			buttons = append(buttons, u.button("mcp.preset.cancel."+preset.ID, u.tr("Cancel", "Cancelar"), func() { u.mcp.connecting = ""; u.setValue("mcp.preset.token."+preset.ID, "") }))
 			panel = u.column(
 				u.disabled(editable, u.field("mcp.preset.token."+preset.ID, u.tr("Access token", "Token de acceso"), "github_pat_…", true)),
 				u.note(u.tr("Kilo Proxy keeps the token in the system credential store; agents never see it.", "Kilo Proxy guarda el token en el almacén de credenciales del sistema; los agentes nunca lo ven.")),

@@ -30,10 +30,11 @@ const (
 )
 
 var (
-	errMCPOAuthDiscover = errors.New("Could not discover how to sign in to this MCP server. Check its URL.")
-	errMCPOAuthRegister = errors.New("The MCP server did not register Kilo Proxy. Enter a pre-registered OAuth client ID.")
-	errMCPOAuthExchange = errors.New("Could not finish signing in to the MCP server. Try again.")
-	errMCPOAuthExpired  = errors.New("The MCP session expired. Reconnect it in Kilo Proxy settings.")
+	errMCPOAuthDiscover     = errors.New("Could not discover how to sign in to this MCP server. Check its URL.")
+	errMCPOAuthRegister     = errors.New("The MCP server did not register Kilo Proxy. Enter a pre-registered OAuth client ID.")
+	errMCPOAuthExchange     = errors.New("Could not finish signing in to the MCP server. Try again.")
+	errMCPOAuthExpired      = errors.New("The MCP session expired. Reconnect it in Kilo Proxy settings.")
+	errMCPConnectionChanged = errors.New("The MCP connection changed. Try again.")
 )
 
 type mcpOAuthCredential struct {
@@ -45,6 +46,7 @@ type mcpOAuthCredential struct {
 	Access       string    `json:"access"`
 	Refresh      string    `json:"refresh,omitempty"`
 	ExpiresAt    time.Time `json:"expiresAt,omitzero"`
+	RefreshAt    time.Time `json:"refreshAt,omitzero"`
 }
 
 type mcpOAuthMetadata struct {
@@ -82,18 +84,19 @@ type mcpLoginAttempt struct {
 }
 
 type mcpRefreshFlight struct {
-	done chan struct{}
-	err  error
+	done   chan struct{}
+	access string
+	err    error
 }
 
 // validMCPOAuthEndpoint accepts HTTPS endpoints, or HTTP on loopback when the
 // MCP server itself is local (development servers).
 func validMCPOAuthEndpoint(raw string, allowLoopbackHTTP bool) (*url.URL, error) {
-	if raw == "" || len(raw) > 2048 || strings.Contains(raw, "#") {
+	if raw == "" || len(raw) > 2048 || strings.ContainsAny(raw, " \t\r\n#") {
 		return nil, errMCPOAuthDiscover
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" {
+	if err != nil || u.Opaque != "" || u.User != nil || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
 		return nil, errMCPOAuthDiscover
 	}
 	if u.Scheme == "https" || u.Scheme == "http" && allowLoopbackHTTP && mcpLoopbackHost(u.Hostname()) {
@@ -206,61 +209,59 @@ func (a *app) discoverMCPOAuth(ctx context.Context, server mcpServerSettings) (m
 		}
 		cancel()
 	}
-	var protected struct {
+	type resourceMetadata struct {
 		Resource             string   `json:"resource"`
 		AuthorizationServers []string `json:"authorization_servers"`
 		ScopesSupported      []string `json:"scopes_supported"`
 	}
-	candidates := []string{}
+	// Each document must identify the resource it was requested for. The
+	// root fallback has its own identity, separate from a path-specific one.
+	type candidateURL struct{ endpoint, resource string }
+	var candidates []candidateURL
 	if location := parseMCPAuthenticateParam(challenge, "resource_metadata"); location != "" {
 		if u, err := validMCPOAuthEndpoint(location, local); err == nil {
-			candidates = append(candidates, u.String())
+			candidates = append(candidates, candidateURL{u.String(), resource.String()})
 		}
 	}
-	candidates = append(candidates, mcpWellKnown(resource, "oauth-protected-resource"))
+	candidates = append(candidates, candidateURL{mcpWellKnown(resource, "oauth-protected-resource"), resource.String()})
 	if strings.Trim(resource.Path, "/") != "" {
-		root := *resource
-		root.Path = ""
-		candidates = append(candidates, mcpWellKnown(&root, "oauth-protected-resource"))
+		root := url.URL{Scheme: resource.Scheme, Host: resource.Host}
+		candidates = append(candidates, candidateURL{mcpWellKnown(&root, "oauth-protected-resource"), root.String()})
 	}
-	for _, candidate := range candidates {
-		if _, err := a.mcpOAuthJSON(ctx, http.MethodGet, candidate, nil, nil, &protected); err == nil && len(protected.AuthorizationServers) > 0 {
+	var protected resourceMetadata
+	for _, candidate := range slices.Compact(candidates) {
+		var doc resourceMetadata
+		if _, err := a.mcpOAuthJSON(ctx, http.MethodGet, candidate.endpoint, nil, nil, &doc); err == nil &&
+			doc.Resource == candidate.resource && len(doc.AuthorizationServers) > 0 {
+			protected = doc
 			break
 		}
-		protected.AuthorizationServers = nil
 	}
-	issuer := &url.URL{Scheme: resource.Scheme, Host: resource.Host}
-	metadata := mcpOAuthMetadata{Resource: resource.String()}
-	if len(protected.AuthorizationServers) > 0 {
-		if issuer, err = validMCPOAuthEndpoint(protected.AuthorizationServers[0], local); err != nil {
-			return mcpOAuthMetadata{}, err
-		}
-		if protected.Resource != "" {
-			if u, err := validMCPOAuthEndpoint(protected.Resource, local); err == nil && u.Host == resource.Host {
-				metadata.Resource = u.String()
-			}
-		}
+	if len(protected.AuthorizationServers) == 0 {
+		return mcpOAuthMetadata{}, errMCPOAuthDiscover
+	}
+	issuer, err := validMCPOAuthEndpoint(protected.AuthorizationServers[0], local)
+	if err != nil || issuer.RawQuery != "" || issuer.ForceQuery {
+		return mcpOAuthMetadata{}, errMCPOAuthDiscover
 	}
 	documents := []string{mcpWellKnown(issuer, "oauth-authorization-server"), mcpWellKnown(issuer, "openid-configuration")}
 	if path := strings.TrimRight(issuer.Path, "/"); path != "" {
 		documents = append(documents, issuer.Scheme+"://"+issuer.Host+path+"/.well-known/openid-configuration")
 	}
-	found := false
+	var metadata mcpOAuthMetadata
 	for _, document := range documents {
 		var candidate mcpOAuthMetadata
-		if _, err := a.mcpOAuthJSON(ctx, http.MethodGet, document, nil, nil, &candidate); err == nil && candidate.AuthorizationURL != "" && candidate.TokenURL != "" {
-			candidate.Resource = metadata.Resource
-			metadata, found = candidate, true
+		if _, err := a.mcpOAuthJSON(ctx, http.MethodGet, document, nil, nil, &candidate); err == nil &&
+			candidate.Issuer == protected.AuthorizationServers[0] && candidate.AuthorizationURL != "" && candidate.TokenURL != "" {
+			candidate.Resource = protected.Resource
+			metadata = candidate
 			break
 		}
 	}
-	if !found {
-		// Servers predating the 2025-06-18 revision use default endpoints on the
-		// server origin.
-		base := issuer.Scheme + "://" + issuer.Host
-		metadata.AuthorizationURL, metadata.TokenURL, metadata.RegistrationURL = base+"/authorize", base+"/token", base+"/register"
+	if metadata.Issuer == "" {
+		return mcpOAuthMetadata{}, errMCPOAuthDiscover
 	}
-	if len(metadata.ChallengeMethods) > 0 && !slices.Contains(metadata.ChallengeMethods, "S256") {
+	if !slices.Contains(metadata.ChallengeMethods, "S256") {
 		return mcpOAuthMetadata{}, errors.New("This MCP server does not support PKCE (S256); Kilo Proxy cannot sign in safely.")
 	}
 	for _, endpoint := range []string{metadata.AuthorizationURL, metadata.TokenURL} {
@@ -353,9 +354,13 @@ func (a *app) exchangeMCPOAuth(ctx context.Context, credential mcpOAuthCredentia
 	if tokens.Refresh != "" {
 		credential.Refresh = tokens.Refresh
 	}
-	credential.ExpiresAt = time.Time{}
+	credential.ExpiresAt, credential.RefreshAt = time.Time{}, time.Time{}
 	if tokens.ExpiresIn > 0 {
-		credential.ExpiresAt = time.Now().UTC().Add(time.Duration(tokens.ExpiresIn) * time.Second)
+		ttl := time.Duration(tokens.ExpiresIn) * time.Second
+		credential.ExpiresAt = time.Now().UTC().Add(ttl)
+		// A fixed one-minute margin makes newly issued short-lived tokens
+		// immediately stale. Use at most a tenth of the token lifetime.
+		credential.RefreshAt = credential.ExpiresAt.Add(-min(ttl/10, time.Minute))
 	}
 	return credential, nil
 }
@@ -379,6 +384,29 @@ func (a *app) finishMCPLogin(flow *mcpLoginAttempt, status, message string) {
 	}
 	a.mcp.mu.Unlock()
 	flow.cancel()
+}
+
+// Caller holds a.mu. Never commit a result to a replacement server with
+// the same user-facing ID, or to a different profile.
+func (a *app) matchesMCPServerLocked(profile string, s mcpServerSettings) bool {
+	current, ok := a.mcpServerLocked(s.ID)
+	return ok && profile == a.config.VaultID && current.VaultRef == s.VaultRef &&
+		current.URL == s.URL && current.Auth == s.Auth && current.ClientID == s.ClientID &&
+		slices.Equal(current.Scopes, s.Scopes)
+}
+
+// Caller holds a.mu, serializing cancellation with login and refresh commits.
+// An empty ID cancels the sign-in selected by the user in Settings.
+func (a *app) cancelMCPLoginLocked(id string) {
+	a.mcp.mu.Lock()
+	defer a.mcp.mu.Unlock()
+	if flow := a.mcp.login; flow != nil && (id == "" || flow.server.ID == id) {
+		a.mcp.login = nil
+		flow.cancel()
+	}
+	if id == "" || a.mcp.loginView.ServerID == id {
+		a.mcp.loginView = mcpLoginView{Status: "idle"}
+	}
 }
 
 func (a *app) startMCPLogin(w http.ResponseWriter, r *http.Request) {
@@ -420,6 +448,14 @@ func (a *app) startMCPLogin(w http.ResponseWriter, r *http.Request) {
 		ctx: ctx, cancel: cancel, server: server, profile: profile, listener: listener,
 		callback: "http://" + listener.Addr().String() + "/callback", state: state, verifier: verifier,
 	}
+	a.mu.Lock()
+	if !a.matchesMCPServerLocked(profile, server) {
+		a.mu.Unlock()
+		cancel()
+		_ = listener.Close()
+		jsonError(w, http.StatusConflict, errMCPConnectionChanged.Error())
+		return
+	}
 	a.mcp.mu.Lock()
 	if previous := a.mcp.login; previous != nil {
 		// A newer request replaces an abandoned sign-in.
@@ -428,6 +464,7 @@ func (a *app) startMCPLogin(w http.ResponseWriter, r *http.Request) {
 	a.mcp.login = flow
 	a.mcp.loginView = mcpLoginView{ServerID: server.ID, Status: "pending"}
 	a.mcp.mu.Unlock()
+	a.mu.Unlock()
 
 	server2 := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8 << 10,
@@ -536,7 +573,6 @@ func (a *app) mcpOAuthCallback(flow *mcpLoginAttempt, w http.ResponseWriter, r *
 		writeMCPCallbackPage(w, http.StatusBadRequest, flow.server.Name, err.Error())
 		return
 	}
-	a.finishMCPLogin(flow, "success", "")
 	writeMCPCallbackPage(w, http.StatusOK, flow.server.Name, "")
 }
 
@@ -549,22 +585,22 @@ func (a *app) completeMCPLogin(flow *mcpLoginAttempt, code string) error {
 		return errMCPOAuthExchange
 	}
 	a.mu.Lock()
-	current, ok := a.mcpServerLocked(flow.server.ID)
-	profile := a.config.VaultID
-	a.mu.Unlock()
-	// The server must not have been replaced while the browser was open.
-	if !ok || current.VaultRef != flow.server.VaultRef || current.URL != flow.server.URL || profile != flow.profile {
+	defer a.mu.Unlock()
+	a.mcp.mu.Lock()
+	pending := a.mcp.login == flow && flow.ctx.Err() == nil
+	a.mcp.mu.Unlock()
+	if !pending || !a.matchesMCPServerLocked(flow.profile, flow.server) {
 		return errMCPOAuthExchange
 	}
-	secret := mcpServerSecret{}
-	if stored := a.loadMCPSecret(profile, current); stored != nil {
-		secret = *stored
+	secret := mcpServerSecret{OAuth: &credential}
+	if flow.server.ClientID != "" {
+		secret.ClientSecret = flow.clientSecret
 	}
-	secret.OAuth = &credential
-	if err := a.saveMCPSecret(profile, current, secret); err != nil {
+	if err := a.saveMCPSecret(flow.profile, flow.server, secret); err != nil {
 		return err
 	}
-	a.setMCPError(current.ID, "")
+	a.setMCPError(flow.server.ID, "")
+	a.finishMCPLogin(flow, "success", "")
 	return nil
 }
 
@@ -573,87 +609,111 @@ func (a *app) cancelMCPLoginHTTP(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &input) {
 		return
 	}
-	a.mcp.mu.Lock()
-	if flow := a.mcp.login; flow != nil {
-		a.mcp.login = nil
-		a.mcp.loginView = mcpLoginView{Status: "idle"}
-		flow.cancel()
-	}
-	a.mcp.mu.Unlock()
+	a.mu.Lock()
+	a.cancelMCPLoginLocked("")
+	a.mu.Unlock()
 	jsonResponse(w, http.StatusOK, a.mcpServersView())
 }
 
 // ---- Token access -------------------------------------------------------------
 
-// mcpUpstreamToken returns the bearer token for a server, refreshing an OAuth
-// session at most once at a time per server. With force, a token equal to
+// mcpUpstreamToken returns the bearer token and whether this request joined
+// a successful refresh. With force, a token equal to
 // stale is treated as rejected and refreshed even if it has not expired.
-func (a *app) mcpUpstreamToken(ctx context.Context, server mcpServerSettings, profile string, force bool, stale string) (string, error) {
-	switch server.Auth {
-	case mcpAuthNone:
-		return "", nil
-	case mcpAuthToken:
-		secret := a.loadMCPSecret(profile, server)
+func (a *app) mcpUpstreamToken(ctx context.Context, server mcpServerSettings, profile string, force bool, stale string) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	a.mu.Lock()
+	token, flight, err := a.mcpTokenOrRefreshLocked(server, profile, force, stale)
+	a.mu.Unlock()
+	if flight == nil {
+		return token, false, err
+	}
+	select {
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	case <-flight.done:
+		return flight.access, flight.err == nil, flight.err
+	}
+}
+
+// Reading the token and joining its rotation must be one operation. Otherwise
+// a late caller could reuse a single-use token after a previous flight ends.
+// a.mu guards both the decision here and the commit in runMCPRefresh.
+func (a *app) mcpTokenOrRefreshLocked(server mcpServerSettings, profile string, force bool, stale string) (string, *mcpRefreshFlight, error) {
+	current, ok := a.mcpServerLocked(server.ID)
+	if !ok || !current.Enabled || !a.matchesMCPServerLocked(profile, server) {
+		return "", nil, errMCPConnectionChanged
+	}
+	if server.Auth == mcpAuthNone {
+		return "", nil, nil
+	}
+	secret := a.loadMCPSecret(profile, server)
+	if server.Auth == mcpAuthToken {
 		if secret == nil || secret.Token == "" {
-			return "", errors.New("Add the access token for this MCP server in Kilo Proxy settings.")
+			return "", nil, errors.New("Add the access token for this MCP server in Kilo Proxy settings.")
 		}
-		return secret.Token, nil
+		return secret.Token, nil, nil
 	}
-	for {
-		secret := a.loadMCPSecret(profile, server)
-		if secret == nil || secret.OAuth == nil || secret.OAuth.Access == "" {
-			return "", errors.New("Sign in to this MCP server in Kilo Proxy settings.")
-		}
-		credential := secret.OAuth
-		fresh := credential.ExpiresAt.IsZero() || time.Now().Add(time.Minute).Before(credential.ExpiresAt)
-		if fresh && !(force && credential.Access == stale) {
-			return credential.Access, nil
-		}
-		if credential.Refresh == "" {
-			return "", errMCPOAuthExpired
-		}
-		a.mcp.mu.Lock()
-		if a.mcp.refreshes == nil {
-			a.mcp.refreshes = map[string]*mcpRefreshFlight{}
-		}
-		flight, running := a.mcp.refreshes[server.VaultRef]
-		if !running {
-			flight = &mcpRefreshFlight{done: make(chan struct{})}
-			a.mcp.refreshes[server.VaultRef] = flight
-			go a.runMCPRefresh(server, profile, *secret, flight)
-		}
-		a.mcp.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-flight.done:
-		}
-		if flight.err != nil {
-			return "", flight.err
-		}
-		// Use the refreshed credential without forcing another refresh.
-		force = false
+	if secret == nil || secret.OAuth == nil || secret.OAuth.Access == "" {
+		return "", nil, errors.New("Sign in to this MCP server in Kilo Proxy settings.")
 	}
+	credential := secret.OAuth
+	now := time.Now()
+	expired := !credential.ExpiresAt.IsZero() && !now.Before(credential.ExpiresAt)
+	due := credential.Refresh != "" && !credential.RefreshAt.IsZero() && !now.Before(credential.RefreshAt)
+	if !expired && !due && !(force && credential.Access == stale) {
+		return credential.Access, nil, nil
+	}
+	if credential.Refresh == "" {
+		return "", nil, errMCPOAuthExpired
+	}
+	if a.mcp.refreshes == nil {
+		a.mcp.refreshes = map[string]*mcpRefreshFlight{}
+	}
+	slot := mcpVaultSlot(profile, server)
+	flight := a.mcp.refreshes[slot]
+	if flight == nil {
+		flight = &mcpRefreshFlight{done: make(chan struct{})}
+		a.mcp.refreshes[slot] = flight
+		go a.runMCPRefresh(server, profile, *secret, flight)
+	}
+	return "", flight, nil
 }
 
 func (a *app) runMCPRefresh(server mcpServerSettings, profile string, secret mcpServerSecret, flight *mcpRefreshFlight) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*mcpOAuthRequestTimeout)
 	defer cancel()
 	credential, err := a.exchangeMCPOAuth(ctx, *secret.OAuth, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {secret.OAuth.Refresh}})
-	if err == nil {
-		secret.OAuth = &credential
-		err = a.saveMCPSecret(profile, server, secret)
-	} else {
-		err = errMCPOAuthExpired
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	defer close(flight.done)
+	delete(a.mcp.refreshes, mcpVaultSlot(profile, server))
+	// A logout, edit or new browser login during the exchange takes priority.
+	if !a.matchesMCPServerLocked(profile, server) {
+		flight.err = errMCPConnectionChanged
+		return
+	}
+	stored := a.loadMCPSecret(profile, server)
+	if stored == nil || stored.OAuth == nil || *stored.OAuth != *secret.OAuth || stored.ClientSecret != secret.ClientSecret {
+		flight.err = errMCPConnectionChanged
+		return
 	}
 	if err != nil {
-		a.setMCPError(server.ID, err.Error())
-	} else {
-		a.setMCPError(server.ID, "")
+		flight.err = errMCPOAuthExpired
+		return
 	}
-	a.mcp.mu.Lock()
-	flight.err = err
-	delete(a.mcp.refreshes, server.VaultRef)
-	close(flight.done)
-	a.mcp.mu.Unlock()
+	secret.OAuth = &credential
+	if flight.err = a.saveMCPSecret(profile, server, secret); flight.err != nil {
+		return
+	}
+	// Keep the rotated credential on disk when sharing was turned off, but
+	// do not forward the waiting agent's request.
+	if current, _ := a.mcpServerLocked(server.ID); !current.Enabled {
+		flight.err = errMCPConnectionChanged
+		return
+	}
+	flight.access = credential.Access
 }

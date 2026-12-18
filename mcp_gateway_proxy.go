@@ -74,10 +74,12 @@ func (a *app) mcpGatewayHandler(w http.ResponseWriter, r *http.Request) {
 	token := ""
 	for attempt := 0; attempt < 2; attempt++ {
 		var err error
-		token, err = a.mcpUpstreamToken(r.Context(), server, profile, attempt > 0, token)
+		var refreshed bool
+		token, refreshed, err = a.mcpUpstreamToken(r.Context(), server, profile, attempt > 0, token)
+		entry.Refreshed = entry.Refreshed || refreshed
 		if err != nil {
-			if !errors.Is(err, context.Canceled) {
-				a.setMCPError(server.ID, err.Error())
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, errMCPConnectionChanged) {
+				a.setCurrentMCPError(profile, server, err.Error())
 			}
 			fail(name + ": " + err.Error())
 			return
@@ -96,15 +98,15 @@ func (a *app) mcpGatewayHandler(w http.ResponseWriter, r *http.Request) {
 		if token != "" {
 			request.Header.Set("Authorization", "Bearer "+token)
 		}
-		entry.Refreshed = attempt > 0
 		response, err = a.mcpHTTPClient().Do(request)
 		if err != nil {
 			if r.Context().Err() == nil {
-				a.setMCPError(server.ID, "The MCP server could not be reached.")
+				a.setCurrentMCPError(profile, server, "The MCP server could not be reached.")
 			}
 			fail(name + ": the MCP server could not be reached.")
 			return
 		}
+		entry.Upstream = response.StatusCode
 		// A rejected OAuth token is refreshed once; a static token is not.
 		if response.StatusCode != http.StatusUnauthorized || server.Auth != mcpAuthOAuth || attempt > 0 {
 			break
@@ -112,20 +114,21 @@ func (a *app) mcpGatewayHandler(w http.ResponseWriter, r *http.Request) {
 		_ = response.Body.Close()
 	}
 	defer response.Body.Close()
-	entry.Upstream = response.StatusCode
-	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden && server.Auth != mcpAuthNone {
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 		// Never pass WWW-Authenticate through: the harness would start its own
 		// OAuth flow against the gateway.
 		message := "Reconnect it in Kilo Proxy settings."
 		if server.Auth == mcpAuthToken {
 			message = "Check its access token in Kilo Proxy settings."
+		} else if server.Auth == mcpAuthNone {
+			message = "Check its authentication mode in Kilo Proxy settings."
 		}
-		a.setMCPError(server.ID, "The MCP server rejected the credentials. "+message)
+		a.setCurrentMCPError(profile, server, "The MCP server rejected the credentials. "+message)
 		fail(name + ": the MCP server rejected the credentials. " + message)
 		return
 	}
 	if response.StatusCode < 500 {
-		a.setMCPError(server.ID, "")
+		a.setCurrentMCPError(profile, server, "")
 	}
 	for _, header := range mcpForwardResponseHeaders {
 		for _, value := range response.Header.Values(header) {
@@ -135,6 +138,10 @@ func (a *app) mcpGatewayHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(response.StatusCode)
 	// Server-sent events must reach the harness as they arrive.
 	flusher, _ := w.(http.Flusher)
+	if kind, _, _ := strings.Cut(response.Header.Get("Content-Type"), ";"); flusher != nil && strings.EqualFold(strings.TrimSpace(kind), "text/event-stream") {
+		// A GET stream can stay idle until the next session notification.
+		flusher.Flush()
+	}
 	buffer := make([]byte, 32<<10)
 	for {
 		n, err := response.Body.Read(buffer)

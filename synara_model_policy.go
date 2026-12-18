@@ -316,6 +316,9 @@ func (a *app) synaraFingerprint(binary string, library modelLibrary, rt clientLa
 	if synaraUsesKilo(prefs) {
 		values = append(values, library, policy, terminalLibraryChoices(policy.CodexLibrary, options.Catalog), terminalLibraryChoices(policy.ClaudeLibrary, options.Catalog), a.config.Port, a.config.LocalKey, a.config.OrgID, a.catalogScopeLocked(), a.clientImageSettingsLocked())
 	}
+	if prefs.KiloCodex {
+		values = append(values, options.MCPGateway)
+	}
 	data, _ := json.Marshal(values)
 	return openDesignHash(data)
 }

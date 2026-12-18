@@ -618,6 +618,12 @@ func (b *responsesNamespaceBridge) transformEvent(data []byte) ([]byte, error) {
 }
 
 func (b *responsesNamespaceBridge) transformSSE(source io.Reader, destination io.Writer) error {
+	return transformResponsesSSE(source, destination, b.transformEvent)
+}
+
+// Both bridges consume full, bounded SSE events. A nil transformed payload
+// suppresses that event. Unmodified multiline payloads retain each data field.
+func transformResponsesSSE(source io.Reader, destination io.Writer, transform func([]byte) ([]byte, error)) error {
 	scanner := bufio.NewScanner(source)
 	scanner.Buffer(make([]byte, 4096), bridgeLimit)
 	var lines []string
@@ -636,8 +642,19 @@ func (b *responsesNamespaceBridge) transformSSE(source io.Reader, destination io
 			_, err := io.WriteString(destination, strings.Join(lines, "\n")+"\n\n")
 			return err
 		}
-		changed, err := b.transformEvent([]byte(strings.Join(payload, "\n")))
+		raw := []byte(strings.Join(payload, "\n"))
+		changed, err := transform(raw)
 		if err != nil {
+			return err
+		}
+		if changed == nil {
+			return nil
+		}
+		if len(changed) > bridgeLimit {
+			return errors.New("adapted SSE event exceeds Responses bridge limit")
+		}
+		if len(payload) > 1 && bytes.Equal(changed, raw) {
+			_, err := io.WriteString(destination, strings.Join(lines, "\n")+"\n\n")
 			return err
 		}
 		wroteData := false
@@ -662,7 +679,7 @@ func (b *responsesNamespaceBridge) transformSSE(source io.Reader, destination io
 		line := scanner.Text()
 		size += len(line)
 		if size > bridgeLimit {
-			return errors.New("SSE event exceeds namespace bridge limit")
+			return errors.New("SSE event exceeds Responses bridge limit")
 		}
 		if line == "" {
 			if err := flush(); err != nil {

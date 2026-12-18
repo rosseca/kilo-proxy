@@ -99,6 +99,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('--draft', self.calls[1])
         self.assertIn('--latest=true', self.calls[-2])
         self.assertIn('--verify-tag', self.calls[1])
+        notes = self.calls[1][self.calls[1].index('--notes') + 1]
+        self.assertIn('Windows executables are signed', notes)
+        self.assertNotIn('Windows binaries are unsigned', notes)
 
     def test_prerelease_does_not_replace_latest(self):
         self.version = '0.12.0-rc.1'

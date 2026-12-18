@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {codexCatalog} from '../ui/codex-catalog.mjs';
 import {clientConfig,launchCommand} from '../ui/client-config.mjs';
+test('Codex advertises on-demand search only for models with explicit tool support',()=>{
+ const entries=[{id:'v/yes',tools:true},{id:'v/no',tools:false},{id:'v/unknown'}];
+ const {models}=codexCatalog(entries);
+ assert.deepEqual(Object.fromEntries(models.map(m=>[m.slug,m.supports_search_tool])),
+  {'v/yes':true,'v/no':false,'v/unknown':false});
+});
 test('Codex catalog preserves multiple IDs and contexts without inventing reasoning levels',()=>{
  const catalog=codexCatalog([{id:'vendor/one',name:'One',contextWindow:123000,inputModalities:['text','image']},{id:'vendor/two',name:'Two',reasoning:true},{id:'vendor/one'},{id:'bad id'}]);
  assert.deepEqual(catalog.models.map(m=>m.slug),['vendor/one','vendor/two']);

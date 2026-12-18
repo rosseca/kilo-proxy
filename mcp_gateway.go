@@ -78,11 +78,13 @@ type mcpGatewayState struct {
 	transportOnce sync.Once
 	transport     http.RoundTripper
 	mu            sync.Mutex
-	secrets       map[string]*mcpServerSecret
-	refreshes     map[string]*mcpRefreshFlight
-	errors        map[string]string
-	login         *mcpLoginAttempt
-	loginView     mcpLoginView
+	// credentialMu protects the cache and a whole vault manifest transaction.
+	credentialMu sync.Mutex
+	secrets      map[string]mcpServerSecret
+	refreshes    map[string]*mcpRefreshFlight
+	errors       map[string]string
+	login        *mcpLoginAttempt
+	loginView    mcpLoginView
 }
 
 func validMCPServerID(id string) bool {
@@ -98,8 +100,19 @@ func normalizeMCPServerURL(raw string) (*url.URL, error) {
 		return nil, invalid
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" || u.Fragment != "" || strings.HasSuffix(u.Host, ":") {
+	if err != nil || u.Opaque != "" || u.User != nil || u.Hostname() == "" || u.Fragment != "" || strings.HasSuffix(u.Host, ":") {
 		return nil, invalid
+	}
+	// Server URLs are displayed in Settings and saved outside the vault.
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return nil, invalid
+	}
+	for key := range query {
+		switch strings.ToLower(strings.ReplaceAll(key, "-", "_")) {
+		case "key", "api_key", "apikey", "access_token", "auth", "authorization", "token", "client_secret", "refresh_token", "password", "signature", "sig":
+			return nil, errors.New("Keep credentials out of the MCP URL. Use the access token or OAuth fields.")
+		}
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
 	u.Host = strings.ToLower(u.Host)
@@ -167,10 +180,11 @@ func validateMCPServerList(list []mcpServerSettings) error {
 		if err := validateMCPServerSettings(s); err != nil {
 			return err
 		}
-		if seen[s.ID] {
+		name := mcpGatewayEntryName(s.ID)
+		if seen[name] {
 			return errors.New("Duplicate MCP server ID.")
 		}
-		seen[s.ID] = true
+		seen[name] = true
 	}
 	return nil
 }
@@ -220,22 +234,20 @@ func (a *app) mcpServerLocked(id string) (mcpServerSettings, bool) {
 // ---- Credential store -------------------------------------------------------
 
 func mcpVaultSlot(profile string, s mcpServerSettings) string {
-	digest := sha256.Sum256([]byte(profile + "\x00mcp\x00" + s.ID + "\x00" + s.VaultRef))
+	digest := sha256.Sum256([]byte(profile + "\x00mcp\x00" + s.ID + "\x00" + s.VaultRef + "\x00" + s.URL + "\x00" + s.Auth + "\x00" + s.ClientID))
 	return "mcp_" + hex.EncodeToString(digest[:])
 }
 
 func (a *app) loadMCPSecret(profile string, s mcpServerSettings) *mcpServerSecret {
-	a.mcp.mu.Lock()
-	if cached := a.mcp.secrets[s.VaultRef]; cached != nil {
-		copied := *cached
-		a.mcp.mu.Unlock()
-		return &copied
-	}
-	a.mcp.mu.Unlock()
-	if a.vault == nil {
+	if a.vault == nil || s.Auth == mcpAuthNone {
 		return nil
 	}
 	slot := mcpVaultSlot(profile, s)
+	a.mcp.credentialMu.Lock()
+	defer a.mcp.credentialMu.Unlock()
+	if cached, ok := a.mcp.secrets[slot]; ok {
+		return &cached
+	}
 	manifest := readLiteLLMBrowserManifest(a.vault, slot)
 	if manifest.Chunks == 0 {
 		return nil
@@ -254,13 +266,10 @@ func (a *app) loadMCPSecret(profile string, s mcpServerSettings) *mcpServerSecre
 	if err != nil || json.Unmarshal(raw, &secret) != nil {
 		return nil
 	}
-	a.mcp.mu.Lock()
 	if a.mcp.secrets == nil {
-		a.mcp.secrets = map[string]*mcpServerSecret{}
+		a.mcp.secrets = map[string]mcpServerSecret{}
 	}
-	stored := secret
-	a.mcp.secrets[s.VaultRef] = &stored
-	a.mcp.mu.Unlock()
+	a.mcp.secrets[slot] = secret
 	return &secret
 }
 
@@ -279,6 +288,8 @@ func (a *app) saveMCPSecret(profile string, s mcpServerSettings, secret mcpServe
 		return failure
 	}
 	slot := mcpVaultSlot(profile, s)
+	a.mcp.credentialMu.Lock()
+	defer a.mcp.credentialMu.Unlock()
 	old := readLiteLLMBrowserManifest(a.vault, slot)
 	next := liteLLMBrowserVaultManifest{Generation: randomKey("")}
 	for start := 0; start < len(ascii); start += limit {
@@ -294,27 +305,31 @@ func (a *app) saveMCPSecret(profile string, s mcpServerSettings, secret mcpServe
 		return failure
 	}
 	_ = removeLiteLLMBrowserChunks(a.vault, slot, old)
-	a.mcp.mu.Lock()
 	if a.mcp.secrets == nil {
-		a.mcp.secrets = map[string]*mcpServerSecret{}
+		a.mcp.secrets = map[string]mcpServerSecret{}
 	}
-	stored := secret
-	a.mcp.secrets[s.VaultRef] = &stored
-	a.mcp.mu.Unlock()
+	a.mcp.secrets[slot] = secret
 	return nil
 }
 
 func (a *app) deleteMCPSecret(profile string, s mcpServerSettings) error {
-	a.mcp.mu.Lock()
-	delete(a.mcp.secrets, s.VaultRef)
-	delete(a.mcp.errors, s.ID)
-	a.mcp.mu.Unlock()
-	if a.vault == nil {
+	if a.vault == nil || s.Auth == mcpAuthNone {
 		return nil
 	}
 	slot := mcpVaultSlot(profile, s)
+	a.mcp.credentialMu.Lock()
+	defer a.mcp.credentialMu.Unlock()
+	delete(a.mcp.secrets, slot)
 	manifest := readLiteLLMBrowserManifest(a.vault, slot)
 	return errors.Join(removeLiteLLMBrowserChunks(a.vault, slot, manifest), a.vault.Delete(slot))
+}
+
+func (a *app) setCurrentMCPError(profile string, s mcpServerSettings, message string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.matchesMCPServerLocked(profile, s) {
+		a.setMCPError(s.ID, message)
+	}
 }
 
 func (a *app) setMCPError(id, message string) {
@@ -460,15 +475,19 @@ func (a *app) saveMCPServerHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved, err := a.saveMCPServer(input)
-	if err != nil {
+	if err != nil && saved == "" {
 		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	view := a.mcpServersView()
 	view["saved"] = saved
+	if err != nil {
+		view["warning"] = err.Error()
+	}
 	jsonResponse(w, http.StatusOK, view)
 }
 
+// A nonempty ID means the settings were committed, even if a later profile sync produced a warning.
 func (a *app) saveMCPServer(input mcpServerInput) (string, error) {
 	if err := applyMCPPreset(&input); err != nil {
 		return "", err
@@ -480,11 +499,20 @@ func (a *app) saveMCPServer(input mcpServerInput) (string, error) {
 	if input.Auth == "" {
 		input.Auth = mcpAuthOAuth
 	}
+	if input.Auth != mcpAuthOAuth {
+		input.Scopes, input.ClientID, input.ClientSecret = nil, "", ""
+	}
 	if strings.ContainsAny(input.Token, "\x00\r\n") || len(input.Token) > 8192 || strings.ContainsAny(input.ClientSecret, "\x00\r\n") || len(input.ClientSecret) > 2048 {
 		return "", errors.New("Invalid MCP secret.")
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.config.LocalKey != "" && (secureEqual(input.Token, a.config.LocalKey) || secureEqual(input.ClientSecret, a.config.LocalKey)) {
+		return "", errors.New("Use the remote server's credential. The Kilo Proxy local key cannot be shared with a remote server.")
+	}
+	if mcpLoopbackHost(u.Hostname()) && u.Port() == strconv.Itoa(a.config.Port) {
+		return "", errors.New("Choose a remote MCP server or a different local port.")
+	}
 	list := slices.Clone(a.config.MCPServers)
 	index := -1
 	if input.ID != "" {
@@ -505,13 +533,13 @@ func (a *app) saveMCPServer(input mcpServerInput) (string, error) {
 		}
 		server = mcpServerSettings{
 			ID: mcpServerIDFrom(input.Name, u, func(id string) bool {
-				return slices.ContainsFunc(list, func(s mcpServerSettings) bool { return s.ID == id })
+				return slices.ContainsFunc(list, func(s mcpServerSettings) bool { return mcpGatewayEntryName(s.ID) == mcpGatewayEntryName(id) })
 			}),
 			Enabled:  true,
 			VaultRef: randomKey(""),
 		}
 	}
-	reset := server.URL != u.String() || server.Auth != input.Auth || server.ClientID != strings.TrimSpace(input.ClientID)
+	previous := server
 	server.Name = strings.TrimSpace(input.Name)
 	server.URL, server.Auth, server.Scopes, server.ClientID = u.String(), input.Auth, input.Scopes, strings.TrimSpace(input.ClientID)
 	if input.Enabled != nil {
@@ -521,35 +549,34 @@ func (a *app) saveMCPServer(input mcpServerInput) (string, error) {
 		return "", err
 	}
 	profile := a.config.VaultID
-	secret := mcpServerSecret{}
-	if !reset {
-		if current := a.loadMCPSecret(profile, server); current != nil {
-			secret = *current
+	sameClient := previous.URL == server.URL && previous.Auth == server.Auth && previous.ClientID == server.ClientID
+	replace := !sameClient || !slices.Equal(previous.Scopes, server.Scopes) ||
+		server.Auth == mcpAuthToken && input.Token != "" ||
+		server.Auth == mcpAuthOAuth && input.ClientSecret != ""
+	// Stage edits under a fresh reference. Never put a new server's token
+	// at the old address, even briefly or if writing settings fails.
+	var staged bool
+	if replace {
+		if index >= 0 {
+			server.VaultRef = randomKey("")
 		}
-	} else {
-		// A different server, auth mode or client invalidates stored tokens.
-		secret.OAuth = nil
-	}
-	secretChanged := reset
-	if input.Token != "" {
-		secret.Token, secretChanged = input.Token, true
-	}
-	if input.ClientSecret != "" {
-		secret.ClientSecret, secretChanged = input.ClientSecret, true
-	}
-	if server.Auth != mcpAuthToken && secret.Token != "" {
-		secret.Token, secretChanged = "", true
-	}
-	if server.Auth != mcpAuthOAuth && (secret.ClientSecret != "" || secret.OAuth != nil) {
-		secret.ClientSecret, secret.OAuth, secretChanged = "", nil, true
-	}
-	if secretChanged {
-		if secret == (mcpServerSecret{}) {
-			if err := a.deleteMCPSecret(profile, server); err != nil {
-				return "", errors.New("Could not update the MCP credentials in the credential store.")
+		var secret mcpServerSecret
+		switch server.Auth {
+		case mcpAuthToken:
+			secret.Token = input.Token
+		case mcpAuthOAuth:
+			secret.ClientSecret = input.ClientSecret
+			if sameClient && secret.ClientSecret == "" {
+				if old := a.loadMCPSecret(profile, previous); old != nil {
+					secret.ClientSecret = old.ClientSecret
+				}
 			}
-		} else if err := a.saveMCPSecret(profile, server, secret); err != nil {
-			return "", err
+		}
+		if secret != (mcpServerSecret{}) {
+			if err := a.saveMCPSecret(profile, server, secret); err != nil {
+				return "", err
+			}
+			staged = true
 		}
 	}
 	if index >= 0 {
@@ -557,14 +584,27 @@ func (a *app) saveMCPServer(input mcpServerInput) (string, error) {
 	} else {
 		list = append(list, server)
 	}
-	if persisted, err := a.commitMCPServersLocked(list); !persisted {
+	persisted, err := a.commitMCPServersLocked(list)
+	if !persisted {
+		if staged {
+			if cleanup := a.deleteMCPSecret(profile, server); cleanup != nil {
+				err = errors.Join(err, errors.New("Could not remove the unused credential from the credential store."))
+			}
+		}
 		return "", err
-	} else if err != nil {
-		a.setMCPError(server.ID, err.Error())
-		return server.ID, nil
 	}
-	a.setMCPError(server.ID, "")
-	return server.ID, nil
+	if index >= 0 && replace {
+		a.cancelMCPLoginLocked(previous.ID)
+		if cleanup := a.deleteMCPSecret(profile, previous); cleanup != nil {
+			err = errors.Join(err, errors.New("The old MCP credential could not be removed from the credential store."))
+		}
+	}
+	if err != nil {
+		a.setMCPError(server.ID, err.Error())
+	} else {
+		a.setMCPError(server.ID, "")
+	}
+	return server.ID, err
 }
 
 // commitMCPServersLocked persists the list and rewrites the gateway entries of
@@ -605,12 +645,18 @@ func (a *app) deleteMCPServerHTTP(w http.ResponseWriter, r *http.Request) {
 	removed, profile := list[index], a.config.VaultID
 	list = slices.Delete(list, index, index+1)
 	persisted, err := a.commitMCPServersLocked(list)
+	if persisted {
+		a.cancelMCPLoginLocked(removed.ID)
+		a.setMCPError(removed.ID, "")
+	}
 	a.mu.Unlock()
 	if !persisted {
 		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	_ = a.deleteMCPSecret(profile, removed)
+	if cleanup := a.deleteMCPSecret(profile, removed); cleanup != nil {
+		err = errors.Join(err, errors.New("Server removed. Its credential could not be deleted from the credential store."))
+	}
 	view := a.mcpServersView()
 	if err != nil {
 		view["warning"] = err.Error()
@@ -627,28 +673,32 @@ func (a *app) logoutMCPHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	server, ok := a.mcpServerLocked(input.ID)
-	profile := a.config.VaultID
-	a.mu.Unlock()
 	if !ok {
+		a.mu.Unlock()
 		jsonError(w, http.StatusNotFound, "Unknown MCP server.")
 		return
 	}
-	secret := a.loadMCPSecret(profile, server)
-	if secret != nil && secret.OAuth != nil {
-		next := *secret
-		next.OAuth = nil
-		var err error
-		if next == (mcpServerSecret{}) {
-			err = a.deleteMCPSecret(profile, server)
-		} else {
-			err = a.saveMCPSecret(profile, server, next)
-		}
-		if err != nil {
-			jsonError(w, http.StatusInternalServerError, "Could not remove the MCP session from the credential store.")
-			return
-		}
+	if server.Auth != mcpAuthOAuth {
+		a.mu.Unlock()
+		jsonError(w, http.StatusBadRequest, "This server does not use OAuth.")
+		return
 	}
-	a.setMCPError(server.ID, "")
+	a.cancelMCPLoginLocked(server.ID)
+	profile := a.config.VaultID
+	var err error
+	if current := a.loadMCPSecret(profile, server); current != nil && current.ClientSecret != "" {
+		err = a.saveMCPSecret(profile, server, mcpServerSecret{ClientSecret: current.ClientSecret})
+	} else {
+		err = a.deleteMCPSecret(profile, server)
+	}
+	if err == nil {
+		a.setMCPError(server.ID, "")
+	}
+	a.mu.Unlock()
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "Could not remove the MCP session from the credential store.")
+		return
+	}
 	jsonResponse(w, http.StatusOK, a.mcpServersView())
 }
 
@@ -680,22 +730,27 @@ func (a *app) importMCPServersHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	imported := []string{}
+	var warning error
 	for _, candidate := range inputs {
 		a.mu.Lock()
-		exists := slices.ContainsFunc(a.config.MCPServers, func(s mcpServerSettings) bool { return s.URL == candidate.URL })
+		exists := slices.ContainsFunc(a.config.MCPServers, func(s mcpServerSettings) bool { return mcpSameServerURL(s.URL, candidate.URL) })
 		a.mu.Unlock()
 		if exists {
 			continue
 		}
 		id, err := a.saveMCPServer(candidate)
-		if err != nil {
+		if err != nil && id == "" {
 			jsonError(w, http.StatusBadRequest, candidate.Name+": "+err.Error())
 			return
 		}
+		warning = errors.Join(warning, err)
 		imported = append(imported, id)
 	}
 	view := a.mcpServersView()
 	view["imported"] = imported
+	if warning != nil {
+		view["warning"] = warning.Error()
+	}
 	jsonResponse(w, http.StatusOK, view)
 }
 
@@ -719,16 +774,23 @@ func mcpImportCodexServers(data []byte, getenv func(string) string) ([]mcpServer
 		if address == "" || strings.HasPrefix(name, mcpGatewayEntryPrefix) || server["command"] != nil {
 			continue
 		}
-		if _, err := normalizeMCPServerURL(address); err != nil {
+		normalized, err := normalizeMCPServerURL(address)
+		if err != nil {
 			continue
 		}
-		candidate := mcpServerInput{Name: name, URL: address, Auth: mcpAuthOAuth}
+		if _, managed := managedMCPGatewayURL(normalized.String()); managed {
+			continue
+		}
+		candidate := mcpServerInput{Name: name, URL: normalized.String(), Auth: mcpAuthOAuth}
 		if enabled, ok := server["enabled"].(bool); ok {
 			candidate.Enabled = &enabled
 		}
 		if token, _ := server["bearer_token"].(string); token != "" {
 			candidate.Auth, candidate.Token = mcpAuthToken, token
 		} else if variable, _ := server["bearer_token_env_var"].(string); variable != "" {
+			if strings.EqualFold(variable, "KILO_LOCAL_API_KEY") {
+				continue
+			}
 			candidate.Auth, candidate.Token = mcpAuthToken, getenv(variable)
 		}
 		if scopes, ok := server["scopes"].([]any); ok {

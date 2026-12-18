@@ -77,8 +77,9 @@ def publish(tag, version, directory):
                 'Portable apps for macOS, Windows, and Linux (x64 and ARM64). '
                 'Download the archive for your system and verify it with SHA256SUMS.txt. '
                 'Windows ZIPs include Kilo Proxy.exe; macOS ZIPs include Kilo Proxy.app. '
-                'macOS apps are ad-hoc signed for bundle integrity, but not Developer ID signed or notarized; '
-                'Windows binaries are unsigned. Setup instructions are included in README.md.' + headless_notes]
+                'macOS apps use ad-hoc signatures for bundle integrity and lack Developer ID signing and notarization. '
+                'Windows executables are signed with the project’s own certificate. Windows may still show an '
+                'unrecognized publisher warning. Setup instructions are included in README.md.' + headless_notes]
         if '-' in version:
             args.append('--prerelease')
         gh(*args)

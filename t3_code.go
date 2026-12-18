@@ -277,9 +277,13 @@ func t3CodeFingerprintFrom(input t3CodeValidationInput, installation t3CodeInsta
 		}
 	}
 	fields := []any{binary, version, installation.SourceDigest, codex, claude, library, prefs, policy, museIdentity, museIdentities, terminalLibraryChoices(policy.CodexLibrary, catalog), terminalLibraryChoices(policy.ClaudeLibrary, catalog), additional, openCodeIdentities, input.Port, input.LocalKey, input.OrgID, input.CatalogScope, input.Images, rt.home, normalEnvironment, canonicalCodex, canonicalClaude, canonicalClaudeLiteral, canonicalSecure, t3CodeProfileRevision}
-	if len(input.MCPGateway) > 0 {
-		// Appended only when used, so existing workspaces keep their fingerprint.
+	if prefs.KiloCodex {
+		// Existing managed Codex homes need the new OAuth storage setting
+		// even before the first shared server is configured.
 		fields = append(fields, input.MCPGateway)
+	} else if prefs.LiteLLMCodex {
+		// LiteLLM uses a scoped token and does not receive shared MCP servers.
+		fields = append(fields, "mcp_oauth_credentials_store=file")
 	}
 	if t3CodeUsesProviderCatalog(prefs) {
 		fields = append(fields, input.KiloAccount)
