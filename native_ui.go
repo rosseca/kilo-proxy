@@ -72,6 +72,7 @@ type nativeUI struct {
 	chatGPTRevision             uint64
 	chatGPTLoginRequested       bool
 	liteLLMAuthorizationURL     string
+	mcp                         nativeMCPState
 
 	dir                            string
 	bridge                         desktopBridge

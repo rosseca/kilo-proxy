@@ -91,6 +91,10 @@ func (a *app) launchProfile(p *clientLaunchPlan, home string) error {
 			if e != nil {
 				return fail
 			}
+			updated, e = mergeCodexMCPGateway(updated, a.mcpGatewayEntriesLocked())
+			if e != nil {
+				return fail
+			}
 		}
 		var before, after map[string]any
 		if toml.Unmarshal(old, &before) != nil || toml.Unmarshal(updated, &after) != nil || !reflect.DeepEqual(before, after) {
@@ -123,6 +127,10 @@ func (a *app) launchProfile(p *clientLaunchPlan, home string) error {
 			return fail
 		}
 		if id == "claude" {
+			mcp, err := a.planMCPGatewayFile(claudeMCPGatewayPath(dir), a.mergeClaudeMCPGatewayLocked, true)
+			if err != nil || mcp.changed {
+				return fail
+			}
 			p.Env["CLAUDE_CONFIG_DIR"] = dir
 			p.Unset = append([]string{}, nativeClaudeResetEnv...)
 			p.Args = []string{"--settings", filepath.Join(dir, "settings.json")}
@@ -142,6 +150,9 @@ func (a *app) launchProfile(p *clientLaunchPlan, home string) error {
 			return fail
 		}
 		updated, e := mergeEditorSettings(old, id, s, "http://127.0.0.1:"+strconv.Itoa(a.config.Port)+"/v1", a.config.LocalKey)
+		if e == nil {
+			updated, e = a.mergeEditorMCPGatewayLocked(id, updated)
+		}
 		if e != nil || !bytes.Equal(old, updated) {
 			return fail
 		}

@@ -286,6 +286,6 @@ func (a *app) prepareTerminalProfile(client, home string, library modelLibrary, 
 			}
 		}
 	}
-	_, err := saveClaudeProfile(dir, selection, caps, a.config.Port, a.config.LocalKey)
+	_, err := a.saveClaudeGatewayProfileLocked(dir, selection, caps)
 	return err
 }

@@ -4,6 +4,8 @@ Use your organization’s Kilo credits in your preferred coding tools. Kilo Prox
 
 Desktop is available for macOS, Windows and Linux; a separate headless edition runs from the terminal or on a server. You can also connect a [ChatGPT subscription experimentally](docs/chatgpt-subscription.md). Kilo Proxy is an independent companion, not an official Kilo product.
 
+To reuse a remote tool connection in multiple agent profiles, see [Shared MCP servers](docs/mcp-gateway.md).
+
 ## Install
 
 ### Ubuntu: APT
@@ -75,7 +77,7 @@ Download the archive for your system and processor from the [latest release](htt
 | Windows | ZIP: open **Kilo Proxy.exe** | — |
 | Linux | TAR.GZ: run `./kilo-proxy`; optional `./install-user.sh` adds a menu entry | Headless TAR.GZ |
 
-Release binaries need no Go, Node or Docker. Linux Desktop needs [system graphics libraries](docs/desktop.md#runtime-requirements). Each release includes `SHA256SUMS.txt` for [download verification](docs/releases.md#release-files). macOS builds are not Developer ID signed or notarized, and Windows builds are unsigned, so the system may show an origin warning.
+Release binaries need no Go, Node or Docker. Linux Desktop needs [system graphics libraries](docs/desktop.md#runtime-requirements). Each release includes `SHA256SUMS.txt` for [download verification](docs/releases.md#release-files). macOS builds lack Developer ID signing and notarization. Windows release builds use the [project’s own signing certificate](docs/windows-signing.md), so Windows may still show an origin warning.
 
 ## First launch
 

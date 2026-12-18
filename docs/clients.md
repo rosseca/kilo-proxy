@@ -4,6 +4,8 @@ Use **Models** to build one automatically saved library, then **Harnesses** to o
 
 The local key grants access to your organization’s credits while the proxy is running; do not commit generated credentials. The instructions below use the native interface's English labels. The optional `--browser` helper is a separate older interface with independent per-client selections and explicit preparation. It does not edit the native shared library.
 
+Remote MCP servers (Atlassian, GitHub…) can be added once in **Settings → MCP servers** and are shared with every prepared agent; see [Shared MCP servers](mcp-gateway.md).
+
 ## Launch installed clients
 
 Choose models once in **Models → Add models** (the searchable catalog, with a **Filters** popover) and set their names, default, order and supported reasoning preferences. The library survives restarts; optionally assign a pack using **Use in…** from **Packs**, and customize a personal copy under **My packs** with **Copy and edit**. See [shared models, packs and storage](shared-models.md). Return to **Harnesses** and click **Open Codex** or another agent's Open button. Choose your project inside Codex Desktop; terminal agents and editors use the general project folder unless overridden in their settings page. The action saves pending library edits, prepares that agent's generated profile when necessary, starts the saved proxy and opens the installed client on this computer. It does not install applications.

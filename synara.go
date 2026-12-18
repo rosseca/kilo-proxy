@@ -82,7 +82,7 @@ func (a *app) synaraLegacyFingerprint(binary string, library modelLibrary, rt cl
 	}
 	// A retained symlink spelling can resolve to a different provider home
 	// after preparation. Record its resolved directory identity as well.
-	data, _ := json.Marshal([]any{binary, codex, claude, library, a.config.Port, a.config.LocalKey, a.config.OrgID, a.catalogScopeLocked(), a.clientImageSettingsLocked(), rt.home, normalEnvironment, canonicalCodex, canonicalClaude, canonicalSecure, synaraProfileRevision, adapterSourceHash})
+	data, _ := json.Marshal([]any{binary, codex, claude, library, a.config.Port, a.config.LocalKey, a.config.OrgID, a.catalogScopeLocked(), a.clientImageSettingsLocked(), rt.home, normalEnvironment, canonicalCodex, canonicalClaude, canonicalSecure, synaraProfileRevision, adapterSourceHash, a.mcpGatewayEntriesLocked()})
 	return openDesignHash(data)
 }
 

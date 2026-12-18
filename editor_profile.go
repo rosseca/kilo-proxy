@@ -348,6 +348,9 @@ func (a *app) editorProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated, err := mergeEditorSettings(old, client, s, "http://127.0.0.1:"+strconv.Itoa(a.config.Port)+"/v1", a.config.LocalKey)
+	if err == nil {
+		updated, err = a.mergeEditorMCPGatewayLocked(client, updated)
+	}
 	if err != nil {
 		jsonError(w, 409, err.Error())
 		return

@@ -421,7 +421,7 @@ func mergeClaudeSettings(data []byte, s claudeSelection, caps claudeCapabilities
 	}
 	return updated, nil
 }
-func saveClaudeProfile(dir string, s claudeSelection, caps claudeCapabilities, port int, key string) (bool, error) {
+func saveClaudeProfile(dir string, s claudeSelection, caps claudeCapabilities, port int, key string, extra ...profileFile) (bool, error) {
 	if err := validateClaudeSelection(s); err != nil {
 		return false, err
 	}
@@ -454,34 +454,7 @@ func saveClaudeProfile(dir string, s claudeSelection, caps claudeCapabilities, p
 	if err != nil {
 		return false, err
 	}
-	for _, f := range []profileFile{choices, settings} {
-		if f.changed && f.exists {
-			if err := atomicCatalogFile(f.path+".bak", f.old); err != nil {
-				return false, errors.New("Cannot back up the Claude profile; settings unchanged")
-			}
-		}
-	}
-	if choices.changed {
-		if err := atomicCatalogFile(choices.path, choices.new); err != nil {
-			return false, errors.New("Cannot save Claude model selections")
-		}
-	}
-	if settings.changed {
-		if err := atomicCatalogFile(settings.path, settings.new); err != nil {
-			if choices.changed {
-				if choices.exists {
-					err = atomicCatalogFile(choices.path, choices.old)
-				} else {
-					err = os.Remove(choices.path)
-				}
-				if err != nil {
-					return false, errors.New("Cannot save Claude settings or restore choices; use the .bak files")
-				}
-			}
-			return false, errors.New("Cannot save Claude settings; model selections restored")
-		}
-	}
-	return choices.changed || settings.changed, nil
+	return saveEditorFiles(append([]profileFile{choices, settings}, extra...))
 }
 func (a *app) claudeProfile(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/claude/info" {
@@ -529,7 +502,7 @@ func (a *app) claudeProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	changed, err := saveClaudeProfile(dir, s, caps, a.config.Port, a.config.LocalKey)
+	changed, err := a.saveClaudeGatewayProfileLocked(dir, s, caps)
 	if err != nil {
 		jsonError(w, 409, err.Error())
 		return

@@ -100,6 +100,7 @@ type t3CodeValidationInput struct {
 	Port                               int
 	Preferences                        t3CodePreferences
 	Images                             imageGenerationSettings
+	MCPGateway                         []mcpGatewayEntry
 	CatalogRevision                    uint64
 	KiloReady                          bool
 	CLISelections                      [5]string
@@ -118,7 +119,7 @@ func (a *app) t3CodeValidationInputLocked() t3CodeValidationInput {
 		Dir: a.dir, Port: a.config.Port, LocalKey: a.config.LocalKey,
 		OrgID: a.config.OrgID, CatalogScope: a.catalogScopeLocked(),
 		Preferences: normalizeT3CodePreferences(a.config.T3Code),
-		Images:      a.clientImageSettingsLocked(), CatalogRevision: a.catalogRevision, KiloReady: a.kiloReadyLocked(),
+		Images:      a.clientImageSettingsLocked(), MCPGateway: a.mcpGatewayEntriesLocked(), CatalogRevision: a.catalogRevision, KiloReady: a.kiloReadyLocked(),
 		KiloAccount:    usageAccountID(a.apiKey, a.config.OrgID),
 		LiteLLMAccount: liteAccount,
 		CLISelections: [5]string{a.cliExecutable("codex-cli"), a.cliExecutable("claude"),
@@ -276,6 +277,14 @@ func t3CodeFingerprintFrom(input t3CodeValidationInput, installation t3CodeInsta
 		}
 	}
 	fields := []any{binary, version, installation.SourceDigest, codex, claude, library, prefs, policy, museIdentity, museIdentities, terminalLibraryChoices(policy.CodexLibrary, catalog), terminalLibraryChoices(policy.ClaudeLibrary, catalog), additional, openCodeIdentities, input.Port, input.LocalKey, input.OrgID, input.CatalogScope, input.Images, rt.home, normalEnvironment, canonicalCodex, canonicalClaude, canonicalClaudeLiteral, canonicalSecure, t3CodeProfileRevision}
+	if prefs.KiloCodex {
+		// Existing managed Codex homes need the new OAuth storage setting
+		// even before the first shared server is configured.
+		fields = append(fields, input.MCPGateway)
+	} else if prefs.LiteLLMCodex {
+		// LiteLLM uses a scoped token and does not receive shared MCP servers.
+		fields = append(fields, "mcp_oauth_credentials_store=file")
+	}
 	if t3CodeUsesProviderCatalog(prefs) {
 		fields = append(fields, input.KiloAccount)
 	}
@@ -798,7 +807,7 @@ func (a *app) prepareT3Code(library modelLibrary, rt clientLaunchRuntime, binary
 	if err != nil {
 		return err
 	}
-	planned, err := planT3CodeProfiles(t3CodeProfileOptions{Policy: &policy, Preferences: &prefs, AdditionalProviders: additional, RootDir: paths.Root, Platform: rt.platform, NormalOpenCodePaths: t3CodeOpenCodeNormalPaths(t3CodePaths(a.dir).Root, rt), OpenCodeKiloSupported: installation.OpenCodeKiloSupported, MuseKiloSupported: installation.MuseKiloSupported, NormalMusePaths: t3CodeMuseNormalPaths(rt), NormalHome: rt.home, CodexBinary: codex, ClaudeBinary: claude, NormalEnvironment: t3CodeNormalEnvironment(rt.home, os.Environ(), rt.platform), Library: library, Catalog: append(append([]modelInfo(nil), catalog...), lite.Catalog.Models...), ClaudeCaps: claudeCaps, Version: version, ClaudeModelDefaults: installation.ClaudeModelDefaults, Port: a.config.Port, LocalKey: a.config.LocalKey, Images: a.clientImageSettingsLocked()})
+	planned, err := planT3CodeProfiles(t3CodeProfileOptions{Policy: &policy, Preferences: &prefs, AdditionalProviders: additional, RootDir: paths.Root, Platform: rt.platform, NormalOpenCodePaths: t3CodeOpenCodeNormalPaths(t3CodePaths(a.dir).Root, rt), OpenCodeKiloSupported: installation.OpenCodeKiloSupported, MuseKiloSupported: installation.MuseKiloSupported, NormalMusePaths: t3CodeMuseNormalPaths(rt), NormalHome: rt.home, CodexBinary: codex, ClaudeBinary: claude, NormalEnvironment: t3CodeNormalEnvironment(rt.home, os.Environ(), rt.platform), Library: library, Catalog: append(append([]modelInfo(nil), catalog...), lite.Catalog.Models...), ClaudeCaps: claudeCaps, Version: version, ClaudeModelDefaults: installation.ClaudeModelDefaults, Port: a.config.Port, LocalKey: a.config.LocalKey, Images: a.clientImageSettingsLocked(), MCPGateway: a.mcpGatewayEntriesLocked()})
 	if err != nil {
 		return err
 	}
