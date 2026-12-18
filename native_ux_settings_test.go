@@ -46,8 +46,12 @@ func TestUxsTeamChangePersistsAndRestartsRunningProxy(t *testing.T) {
 	u.clickable("team.other-team").Click()
 	nativeTestFrame(t, u)
 	nativeUxsSettle(t, u, func() bool {
+		// A reader can prevent Windows from replacing settings.json during the save.
+		if u.uxsConnectionBusy() {
+			return false
+		}
 		saved, err := readSettings(u.owner.dir)
-		return err == nil && saved.OrgID == "other-team" && nativeBool(u.state, "running") && !u.uxsConnectionBusy()
+		return err == nil && saved.OrgID == "other-team" && nativeBool(u.state, "running")
 	})
 	if nativeString(u.state, "orgId") != "other-team" || !nativeBool(u.state, "kiloReady") {
 		t.Fatalf("team change was not applied: org=%q ready=%v", nativeString(u.state, "orgId"), nativeBool(u.state, "kiloReady"))
@@ -83,8 +87,12 @@ func TestUxsAutoFieldAppliesOnEnter(t *testing.T) {
 	h.frame()
 	h.frame()
 	nativeTestWait(t, u, func() bool {
+		// A reader can prevent Windows from replacing settings.json during the save.
+		if u.uxsConnectionBusy() {
+			return false
+		}
 		saved, err := readSettings(u.owner.dir)
-		return err == nil && saved.OrgID == "other-team" && !u.uxsConnectionBusy()
+		return err == nil && saved.OrgID == "other-team"
 	})
 	if nativeBool(u.state, "running") {
 		t.Fatal("saving a stopped connection started the proxy")
