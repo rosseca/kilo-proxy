@@ -10,7 +10,11 @@ With the gateway, Kilo Proxy is the only process that refreshes a server's sessi
 
 ## Add a server
 
+![MCP servers in Settings with synthetic test data](images/mcp-settings.png)
+
 **Suggested servers** lists official hosted servers that are not configured yet: Atlassian, Linear, Notion and Sentry sign in with OAuth, so **Connect** adds the server and opens the sign-in page in one click. GitHub's authorization server does not support dynamic client registration, so **Connect** asks for a personal access token instead (**Create a token** opens GitHub). The address of a suggested server is fixed by Kilo Proxy.
+
+![Suggested servers, with the GitHub token field open](images/mcp-suggested-servers.png)
 
 To add any other server:
 
@@ -53,6 +57,8 @@ Every request through the gateway is written to `mcp-gateway.log` in the Kilo Pr
 Each line records the server, the JSON-RPC method and tool name, the status returned to the agent and the upstream status, whether the token was refreshed, and timing. Arguments, results, tokens and session IDs are never logged. `upstream=0` means the request did not reach the server; `error=` explains why.
 
 The OAuth sign-in ends on a Kilo Proxy page that confirms the connection or shows why it failed.
+
+![Sign-in confirmation page](images/mcp-sign-in-success.png)
 
 ## Security
 
