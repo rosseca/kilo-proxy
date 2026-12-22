@@ -158,7 +158,12 @@ func TestNativeModelByokPersistedCatalogNeedsFreshAccountObservation(t *testing.
 		t.Fatal(err)
 	}
 	again := newNativeUI(u.owner, func() {})
-	t.Cleanup(again.shutdownModelLibrary)
+	// Signal quit before draining writers, as the desktop does. A queued
+	// catalog write can otherwise recreate the file during TempDir cleanup.
+	t.Cleanup(func() {
+		again.owner.requestQuit()
+		again.shutdownModelLibrary()
+	})
 	nativeTestWait(t, again, func() bool { return again.authenticated })
 	if !again.catalogCached || len(again.models) != 1 || again.models[0].HasUserByokAvailable == nil || !*again.models[0].HasUserByokAvailable {
 		t.Fatal("restart did not load the real persisted true observation")
