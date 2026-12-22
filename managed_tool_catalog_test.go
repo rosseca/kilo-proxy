@@ -72,6 +72,10 @@ func TestManagedToolCatalogGitHubMatrix(t *testing.T) {
 		{"t3-code", "darwin", "arm64", "stable", "0.0.45", "T3-Code-0.0.45-arm64.zip", "zip"},
 		{"t3-code", "linux", "arm64", "nightly", "0.0.46-nightly.20261012.3021", "T3-Code-0.0.46-nightly.20261012.3021-arm64.AppImage", "appimage"},
 		{"t3-code", "linux", "amd64", "nightly", "0.0.46-nightly.20261012.3021", "T3-Code-0.0.46-nightly.20261012.3021-x86_64.AppImage", "appimage"},
+		{"t3-code", "linux", "arm64", "stable", "0.1.17", "T3-Code-arm64.AppImage", "appimage"},
+		{"t3-code", "linux", "amd64", "stable", "0.1.17", "T3-Code-x86_64.AppImage", "appimage"},
+		{"t3-code", "linux", "arm64", "nightly", "0.1.18-nightly.20261222.6614", "T3-Code-Nightly-arm64.AppImage", "appimage"},
+		{"t3-code", "linux", "amd64", "nightly", "0.1.18-nightly.20261222.6614", "T3-Code-Nightly-x86_64.AppImage", "appimage"},
 		{"synara", "darwin", "arm64", "stable", "1.0.3", "Synara-1.0.3-arm64.zip", "zip"},
 		{"synara", "darwin", "amd64", "beta", "1.0.2-beta.1", "Synara-Beta-1.0.2-beta.1-x64.zip", "zip"},
 		{"synara", "linux", "amd64", "beta", "1.0.2-beta.1", "Synara-Beta-1.0.2-beta.1-x86_64.AppImage", "appimage"},
@@ -97,6 +101,38 @@ func TestManagedToolCatalogGitHubMatrix(t *testing.T) {
 			}
 			if got.Client != tc.client || got.Version != tc.version || got.Channel != tc.channel || got.AssetName != tc.asset || got.Format != tc.format || got.SHA256 != managedToolTestDigest || got.Size != 12345 {
 				t.Fatalf("wrong release: %+v", got)
+			}
+		})
+	}
+}
+
+func TestManagedToolT3AppImageRequiresOneExactMatch(t *testing.T) {
+	for _, name := range []string{"ambiguous", "wrong url", "wrong channel", "wrong architecture", "missing digest", "oversize"} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := managedToolTestGitHub(t, "t3-code", "linux", "amd64", "stable", "0.1.17")
+			old := r.Assets[0]
+			a := &r.Assets[0]
+			a.Name = "T3-Code-x86_64.AppImage"
+			switch name {
+			case "wrong channel":
+				a.Name = "T3-Code-Nightly-x86_64.AppImage"
+			case "wrong architecture":
+				a.Name = "T3-Code-arm64.AppImage"
+			case "missing digest":
+				a.Digest = ""
+			case "oversize":
+				a.Size = 2<<30 + 1
+			}
+			if name != "wrong url" {
+				a.URL = strings.TrimSuffix(old.URL, old.Name) + a.Name
+			}
+			if name == "ambiguous" {
+				r.Assets = append(r.Assets, old)
+			}
+			data, _ := json.Marshal(r)
+			catalog := managedToolTestCatalog(t, map[string][]byte{"https://api.github.com/repos/pingdotgg/t3code/releases/latest": data})
+			if _, err := catalog.Latest(context.Background(), "t3-code", "linux", "amd64", "stable"); err == nil {
+				t.Fatal("accepted invalid T3 AppImage")
 			}
 		})
 	}

@@ -2,6 +2,11 @@ import {test, expect, startProxy, state, copied} from './fixture.mjs';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 
+// Drain intercepted /api/state polls before the Go fixture stops listening.
+test.afterEach(async ({page})=>{
+ await page.unrouteAll({behavior:'wait'});
+});
+
 test('large images default to Cloudflare and explicit choices persist while running', async ({page,gateway,request}) => {
  const mode=page.locator('#image-transport-mode'),profile=page.locator('#image-compression-profile');
  await expect(mode).toHaveValue('cloudflare');

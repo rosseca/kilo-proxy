@@ -3,10 +3,27 @@ import {once} from 'node:events';
 import {createHash} from 'node:crypto';
 import {test, expect, startProxy, state} from './fixture.mjs';
 
+async function listenLiteLLM(gateway, handler) {
+  const listen = async () => {
+    const server = createServer(handler);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return server;
+  };
+  const first = await listen();
+  if (first.address().port !== gateway.proxyPort) return first;
+  // The proxy starts later. Hold its port until the mock gets a distinct one.
+  try {
+    return await listen();
+  } finally {
+    await new Promise(resolve => first.close(resolve));
+  }
+}
+
 test('LiteLLM setup preserves a working account and switches catalogs independently', async ({page, gateway, request}) => {
   const key = 'synthetic-litellm-virtual-key';
   const forwarded = [];
-  const liteLLM = createServer(async (req, res) => {
+  const liteLLM = await listenLiteLLM(gateway, async (req, res) => {
     if (req.headers.authorization !== 'Bearer ' + key) {
       res.writeHead(401).end();
       return;
@@ -27,8 +44,6 @@ test('LiteLLM setup preserves a working account and switches catalogs independen
     res.writeHead(404).end();
   });
   try {
-    liteLLM.listen(0, '127.0.0.1');
-    await once(liteLLM, 'listening');
     const url = 'http://127.0.0.1:' + liteLLM.address().port + '/team';
     const account = page.locator('#litellm-account');
     const input = account.getByLabel('API URL');
@@ -114,7 +129,7 @@ test('LiteLLM browser sign-in supports cancel, separate authorization and discon
   const accessToken = 'synthetic-litellm-access';
   const refreshToken = 'synthetic-litellm-refresh';
   let address, foreignIssuer = true, exchanges = 0;
-  const liteLLM = createServer(async (req, res) => {
+  const liteLLM = await listenLiteLLM(gateway, async (req, res) => {
     const incoming = new URL(req.url, address);
     res.setHeader('Content-Type', 'application/json');
     switch (req.method + ' ' + incoming.pathname) {
@@ -191,8 +206,6 @@ test('LiteLLM browser sign-in supports cancel, separate authorization and discon
     }
   });
   try {
-    liteLLM.listen(0, '127.0.0.1');
-    await once(liteLLM, 'listening');
     address = 'http://127.0.0.1:' + liteLLM.address().port + '/team';
     await startProxy(page, gateway);
     const account = page.locator('#litellm-account');

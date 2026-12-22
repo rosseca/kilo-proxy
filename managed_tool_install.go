@@ -186,8 +186,17 @@ func installManagedTool(ctx context.Context, a *app, release managedToolRelease,
 	if err = verifyManagedToolVersion(ctx, release, entry, runtime.GOOS, runtime.GOARCH); err != nil {
 		return record, err
 	}
-	// Preserve the package's own runtime; only the selected entrypoint is
-	// published. No login or preferences are read or written by an installer.
+	if release.Client == "t3-code" {
+		// The installer and changes to T3 settings are serialized by launchMu.
+		// Snapshot just the selection and release the app lock before any I/O.
+		a.mu.Lock()
+		prefs := normalizeT3CodePreferences(a.config.T3Code)
+		a.mu.Unlock()
+		if err = checkT3CodeUpdate(entry, runtime.GOOS, prefs); err != nil {
+			return record, errors.New("T3 Code " + release.Version + " was not activated. No installation was changed. " + err.Error())
+		}
+	}
+	// Preserve the package's own runtime and publish only its entrypoint.
 	digest, err := managedToolFingerprint(entry, runtime.GOOS)
 	if err != nil {
 		return record, errors.New("Cannot verify the installed tool.")
@@ -202,6 +211,20 @@ func installManagedTool(ctx context.Context, a *app, release managedToolRelease,
 	committed = true
 	_ = os.Remove(archive)
 	return record, nil
+}
+
+// Validate a staged package without launching a provider, touching an account,
+// or writing private assets. Even an empty library needs both model filters.
+func checkT3CodeUpdate(entry, platform string, prefs t3CodePreferences) error {
+	installation, err := inspectT3CodeInstallation(entry, platform)
+	if err != nil {
+		return err
+	}
+	if _, _, err := checkT3CodeProviderSelection(prefs, installation); err != nil {
+		return err
+	}
+	_, _, err = buildT3CodeRuntimeAssets(entry, platform, installation, t3CodeRuntimeModelAllowlist(t3CodeModelPolicy{}), nil, nil, t3CodeMuseRuntimePolicy{})
+	return err
 }
 
 func verifyManagedToolVersion(ctx context.Context, release managedToolRelease, entry, platform, arch string) error {

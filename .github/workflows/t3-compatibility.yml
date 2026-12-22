@@ -1,0 +1,41 @@
+name: T3 Code compatibility
+
+on:
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: T3 release tag (e.g. v0.1.17). Leave empty to check both channels.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: T3 ${{ inputs.tag || matrix.channel }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+        channel: ${{ fromJSON(!inputs.tag && '["stable","nightly"]' || contains(inputs.tag, '-nightly') && '["nightly"]' || '["stable"]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the official desktop package without launching T3
+        env:
+          T3_CHANNEL: ${{ matrix.channel }}
+          T3_TAG: ${{ inputs.tag }}
+        run: python scripts/check_t3_compatibility.py --channel "$T3_CHANNEL" --tag "$T3_TAG" --work-dir "$RUNNER_TEMP"

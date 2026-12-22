@@ -5,7 +5,11 @@ test('historical crosses download every raw row with exact precision and keep dr
   await startProxy(page,gateway);
   await page.locator('#usage-startDate').fill('2025-01-01');
   await page.locator('#usage-endDate').fill('2025-01-10');
-  await page.locator('#usage-group-provider').check();
+  // Focusing the date fields can leave WebKit scrolling during the next click.
+  const provider = page.locator('#usage-group-provider');
+  await provider.evaluate(input => input.scrollIntoView({block:'center', behavior:'instant'}));
+  await expect(provider).toBeInViewport();
+  await provider.check();
   await page.locator('#usage-group-project').check();
   await expect(page.locator('#usage-group-user')).toBeDisabled();
   await page.locator('#usage-cost-source').selectOption('market');

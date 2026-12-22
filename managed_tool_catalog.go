@@ -311,20 +311,30 @@ func (c *vendorManagedToolCatalog) githubRelease(ctx context.Context, client, pl
 	if name == "" {
 		return managedToolRelease{}, errors.New("No official package is available for this operating system and architecture.")
 	}
+	// T3 now publishes channel-specific AppImages without a version in
+	// the filename. The release tag still pins the exact download URL.
+	var alternate string
+	if client == "t3-code" && platform == "linux" {
+		prefix := "T3-Code-"
+		if channel == "nightly" {
+			prefix += "Nightly-"
+		}
+		alternate = prefix + strings.TrimPrefix(name, "T3-Code-"+version+"-")
+	}
 	var result managedToolRelease
 	for _, asset := range selected.Assets {
-		if asset.Name != name {
+		if asset.Name != name && (alternate == "" || asset.Name != alternate) {
 			continue
 		}
 		if result.URL != "" {
 			return managedToolRelease{}, errors.New("The official release contains ambiguous matching packages.")
 		}
 		checksum := strings.TrimPrefix(asset.Digest, "sha256:")
-		expected := "https://github.com/" + repository + "/releases/download/" + selected.Tag + "/" + name
+		expected := "https://github.com/" + repository + "/releases/download/" + selected.Tag + "/" + asset.Name
 		if !strings.HasPrefix(asset.Digest, "sha256:") || !managedToolCatalogSHA256.MatchString(checksum) || asset.URL != expected || asset.Size <= 0 || asset.Size > 2<<30 {
 			return managedToolRelease{}, errors.New("The official package has no valid SHA256, size or fixed vendor download address.")
 		}
-		result = managedToolRelease{Client: client, Version: version, Channel: channel, URL: asset.URL, SHA256: checksum, Size: asset.Size, AssetName: name, Format: format}
+		result = managedToolRelease{Client: client, Version: version, Channel: channel, URL: asset.URL, SHA256: checksum, Size: asset.Size, AssetName: asset.Name, Format: format}
 	}
 	if result.URL == "" {
 		return managedToolRelease{}, errors.New("The selected official release has no package for this operating system and architecture.")

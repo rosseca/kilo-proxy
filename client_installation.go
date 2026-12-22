@@ -23,7 +23,7 @@ func launchClientInstallURL(id string) string {
 	case "synara":
 		return "https://github.com/Emanuele-web04/synara/releases"
 	case "t3-code":
-		return "https://github.com/pingdotgg/t3code/releases/tag/v0.0.45"
+		return "https://github.com/pingdotgg/t3code/releases/latest"
 	default:
 		return ""
 	}

@@ -119,9 +119,14 @@ func prepareT3CodeFixture(t *testing.T, a *app) {
 	}
 }
 
-func TestT3LiteLLMPreparesFamilyProfilesWithoutKilo(t *testing.T) {
-	a := t3CodeTestApp(t, "macos")
-	if installed := os.Getenv("KILO_TEST_T3_LITELLM_APP"); installed != "" {
+func prepareT3LiteLLMFamilyProfiles(t *testing.T, installed string) (*app, *int) {
+	t.Helper()
+	platform := "macos"
+	if installed != "" {
+		platform = runtime.GOOS
+	}
+	a := t3CodeTestApp(t, platform)
+	if installed != "" {
 		resolve := a.launcher.resolve
 		a.launcher.resolve = func(id, custom string) (string, error) {
 			if id == "t3-code" {
@@ -174,6 +179,24 @@ func TestT3LiteLLMPreparesFamilyProfilesWithoutKilo(t *testing.T) {
 	if status := adminRequest(a, "clients/t3-code", ""); status.Code != 200 || !strings.Contains(status.Body.String(), `"prepared":true`) || discovery != 2 {
 		t.Fatalf("prepared state should be readable without network discovery: %d %s", status.Code, status.Body.String())
 	}
+	return a, &discovery
+}
+
+// The daily compatibility workflow extracts only the package resources.
+// Check profile preparation there without requiring a desktop executable.
+func TestT3CodePackagedLiteLLM(t *testing.T) {
+	installed := os.Getenv("KILO_TEST_T3_PACKAGE")
+	if installed == "" {
+		t.Skip("set KILO_TEST_T3_PACKAGE to an official T3 desktop package")
+	}
+	if !filepath.IsAbs(installed) {
+		t.Fatal("official T3 desktop path must be absolute")
+	}
+	prepareT3LiteLLMFamilyProfiles(t, installed)
+}
+
+func TestT3LiteLLMPreparesFamilyProfilesWithoutKilo(t *testing.T) {
+	a, discovery := prepareT3LiteLLMFamilyProfiles(t, os.Getenv("KILO_TEST_T3_LITELLM_APP"))
 	plan, err := a.planClientLaunch(clientLaunchRequest{Client: "t3-code"}, a.launchRuntime())
 	if err != nil || plan.skipProxy {
 		t.Fatalf("LiteLLM-only routing should start the local proxy: %v", err)
@@ -182,7 +205,7 @@ func TestT3LiteLLMPreparesFamilyProfilesWithoutKilo(t *testing.T) {
 	// concern. An already running private workspace retains its exact policy.
 	a.t3CodeCheckRunning = func(string) (bool, error) { return true, nil }
 	prepareT3CodeFixture(t, a)
-	if discovery != 2 {
+	if *discovery != 2 {
 		t.Fatal("reprepared catalog while the private workspace was running")
 	}
 	a.liteLLMKey = "synthetic-changed-account"

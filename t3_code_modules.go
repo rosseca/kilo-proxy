@@ -15,10 +15,33 @@ type t3JSModule struct {
 	tree    *js.AST
 	values  map[string]js.IExpr
 	imports map[string]t3JSImport
-	exports map[string]string
+	exports map[string]t3JSImport
 }
 
 type t3JSImport struct{ file, symbol string }
+
+// Keep ambiguous references unresolved even when a later declaration looks
+// valid. Only sibling modules present in the bounded ASAR index can match.
+func t3JSReference(index map[string]t3JSImport, name, symbol string, module []byte) {
+	var file string
+	if module != nil {
+		// Strip only the matching delimiters. A quote inside the literal
+		// belongs to the filename and must not resolve to a different file.
+		if len(module) < 2 || module[0] != module[len(module)-1] || module[0] != '"' && module[0] != '\'' {
+			index[name] = t3JSImport{}
+			return
+		}
+		path := string(module[1 : len(module)-1])
+		var ok bool
+		if file, ok = strings.CutPrefix(path, "./"); !ok || file == "" || strings.ContainsAny(file, "/\\:") {
+			symbol = ""
+		}
+	}
+	if _, duplicate := index[name]; duplicate {
+		symbol = ""
+	}
+	index[name] = t3JSImport{file, symbol}
+}
 
 func parseT3Modules(sources map[string][]byte) map[string]*t3JSModule {
 	modules := make(map[string]*t3JSModule, len(sources))
@@ -44,31 +67,24 @@ func (m *t3JSModule) parse() bool {
 	}
 	m.values = t3JSBindings(&tree.BlockStmt)
 	m.imports = make(map[string]t3JSImport)
-	m.exports = make(map[string]string)
+	m.exports = make(map[string]t3JSImport)
 	for _, statement := range tree.List {
 		switch decl := statement.(type) {
 		case *js.ImportStmt:
-			file := strings.Trim(string(decl.Module), "\"'")
-			if !strings.HasPrefix(file, "./") {
-				continue
-			}
 			for _, alias := range decl.List {
 				local, remote := string(alias.Binding), string(alias.Name)
 				if remote == "" {
 					remote = local
 				}
-				m.imports[local] = t3JSImport{file[2:], remote}
+				t3JSReference(m.imports, local, remote, decl.Module)
 			}
 		case *js.ExportStmt:
-			if decl.Module != nil {
-				continue
-			}
 			for _, alias := range decl.List {
 				local, remote := string(alias.Name), string(alias.Binding)
 				if local == "" {
 					local = remote
 				}
-				m.exports[remote] = local
+				t3JSReference(m.exports, remote, local, decl.Module)
 			}
 		}
 	}
@@ -76,18 +92,37 @@ func (m *t3JSModule) parse() bool {
 	return true
 }
 
-// Only accept a direct top-level binding or a named import of one. No
-// concatenation of coincidentally identical minifier names across chunks.
+// Follow named re-exports and import aliases. Bound the depth even for
+// cyclic graphs. A bare symbol in an unrelated chunk is never evidence.
+func (m *t3JSModule) resolveExport(symbol string) (*t3JSModule, string) {
+	for depth := 0; depth < 8 && symbol != "" && m.parse(); depth++ {
+		ref := m.exports[symbol]
+		if ref.symbol == "" {
+			break
+		}
+		if ref.file == "" {
+			if imported, ok := m.imports[ref.symbol]; ok {
+				ref = imported
+			} else if m.values[ref.symbol] != nil {
+				return m, ref.symbol
+			} else {
+				break
+			}
+		}
+		m, symbol = m.modules[ref.file], ref.symbol
+	}
+	return nil, ""
+}
+
 func (m *t3JSModule) resolve(name string) (*t3JSModule, js.IExpr) {
 	if name == "" || !m.parse() {
 		return nil, nil
 	}
 	if ref, ok := m.imports[name]; ok {
-		m = m.modules[ref.file]
-		if !m.parse() {
+		m, name = m.modules[ref.file].resolveExport(ref.symbol)
+		if m == nil {
 			return nil, nil
 		}
-		name = m.exports[ref.symbol]
 	}
 	if value := m.values[name]; value != nil {
 		return m, value
