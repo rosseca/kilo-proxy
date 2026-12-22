@@ -240,7 +240,7 @@ func inspectT3CodeInstallationWithCache(executable, platform string, cache *t3Co
 	digest := openDesignHash(data)
 	return cache.get(digest, func() (t3CodeInstallation, error) {
 		installation, err := analyzeT3CodeInstallation(metadata, desktop, server, digest)
-		if err == nil && len(installation.SupportedProviders) == 0 {
+		if err == nil {
 			inspectT3CompactDrivers(&installation, modules)
 		}
 		return installation, err

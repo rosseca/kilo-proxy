@@ -13,8 +13,9 @@ import (
 // identifying the server by its release or a digest of every JS chunk.
 func inspectT3CompactDrivers(inst *t3CodeInstallation, sources map[string][]byte) {
 	modules := parseT3Modules(sources)
-	var registry *js.ArrayExpr
-	var owner *t3JSModule
+	found := map[string]*t3CompactDriver{}
+	var registrations int
+	var spread bool
 	for file, source := range sources {
 		if !bytes.Contains(source, []byte("configMap")) || !bytes.Contains(source, []byte("hasDefaultInstance")) {
 			continue
@@ -23,37 +24,33 @@ func inspectT3CompactDrivers(inst *t3CodeInstallation, sources map[string][]byte
 		if !m.parse() {
 			continue
 		}
-		if list := m.driverRegistry(); list != nil {
-			if registry != nil {
-				return
+		for registry, uses := range m.driverRegistries() {
+			registrations += uses
+			for _, entry := range registry.List {
+				if entry.Spread {
+					spread = true
+					continue
+				}
+				if driver := m.driver(entry.Value); driver != nil {
+					if _, duplicate := found[driver.kind]; duplicate {
+						found[driver.kind] = nil
+					} else {
+						found[driver.kind] = driver
+					}
+				}
 			}
-			registry, owner = list, m
 		}
 	}
-	if registry == nil {
+	if len(found) == 0 {
 		return
 	}
-	found := map[string]*t3CompactDriver{}
-	for _, entry := range registry.List {
-		if entry.Spread {
-			return
-		}
-		m, obj := owner, entry.Value
-		if alias := t3JSName(obj); alias != "" {
-			m, obj = owner.resolve(alias)
-		}
-		if m == nil {
-			continue
-		}
-		driver := m.driver(obj)
-		if driver == nil {
-			continue
-		}
-		if _, duplicate := found[driver.kind]; duplicate {
-			found[driver.kind] = nil
-		} else {
-			found[driver.kind] = driver
-		}
+	// Legacy declarations may remain in an unrelated chunk. Once the live
+	// compact registry is identified, use its drivers and account checks as
+	// a unit. Never combine providers or grants from different registries.
+	inst.SupportedProviders = nil
+	inst.OpenCode2Supported, inst.OpenCodeKiloSupported, inst.MuseKiloSupported = false, false, false
+	if registrations != 1 || spread {
+		return
 	}
 	for _, p := range t3CodeOptionalProviders {
 		if found[p.ID] != nil {
@@ -74,7 +71,7 @@ func inspectT3CompactDrivers(inst *t3CodeInstallation, sources map[string][]byte
 
 // The usage reader list also contains most drivers. Only take an array
 // consumed both by default-instance synthesis and by the registry factory.
-func (m *t3JSModule) driverRegistry() *js.ArrayExpr {
+func (m *t3JSModule) driverRegistries() map[*js.ArrayExpr]int {
 	candidates := make(map[*js.Var]bool)
 	live := make(map[*js.Var]int)
 	js.Walk(t3JSVisit(func(n js.INode) bool {
@@ -95,15 +92,11 @@ func (m *t3JSModule) driverRegistry() *js.ArrayExpr {
 		}
 		return true
 	}), m.tree)
-	var result *js.ArrayExpr
+	result := make(map[*js.ArrayExpr]int)
 	for v := range candidates {
-		if live[v] == 0 {
-			continue
+		if registry, ok := m.values[string(v.Name())].(*js.ArrayExpr); ok && live[v] > 0 {
+			result[registry] = live[v]
 		}
-		if live[v] != 1 || result != nil {
-			return nil
-		}
-		result, _ = m.values[string(v.Name())].(*js.ArrayExpr)
 	}
 	return result
 }
@@ -172,21 +165,29 @@ func t3JSString(e js.IExpr) string {
 }
 
 type t3CompactDriver struct {
-	module *t3JSModule
-	kind   string
-	env    *js.Var
-	locals map[string]js.IExpr
-	result js.IExpr
+	module     *t3JSModule
+	kind       string
+	driverKind *js.Var
+	env        *js.Var
+	bindings   map[string]*js.Var
+	locals     map[string]js.IExpr
+	result     js.IExpr
 }
 
 func (m *t3JSModule) driver(obj js.IExpr) *t3CompactDriver {
+	if alias := t3JSName(obj); alias != "" {
+		m, obj = m.resolve(alias)
+		if m == nil {
+			return nil
+		}
+	}
 	kindName := t3JSName(t3JSField(obj, "driverKind"))
 	kind, ok := m.values[kindName].(*js.CallExpr)
 	if !ok || !strings.HasSuffix(t3JSCode(kind.X), ".make") || len(kind.Args.List) != 1 {
 		return nil
 	}
 	id := t3JSString(t3JSArg(kind, 0))
-	label := map[string]string{"cursor": "Cursor", "opencode": "OpenCode", "antigravity": "Antigravity", "muse": "Muse", "pi": "Pi", "acpRegistry": "AcpRegistry"}[id]
+	label := map[string]string{"cursor": "Cursor", "grok": "Grok", "opencode": "OpenCode", "antigravity": "Antigravity", "muse": "Muse", "pi": "Pi", "acpRegistry": "AcpRegistry"}[id]
 	multi := t3JSCode(t3JSField(t3JSField(obj, "metadata"), "supportsMultipleInstances"))
 	if label == "" || (multi != "!0" && multi != "true") {
 		return nil
@@ -224,5 +225,14 @@ func (m *t3JSModule) driver(obj js.IExpr) *t3CompactDriver {
 	if env == nil {
 		return nil
 	}
-	return &t3CompactDriver{module: m, kind: id, env: env, locals: t3JSBindings(&fn.Body), result: t3JSReturn(&fn.Body)}
+	// A deferred factory may reuse a short local name in a nested callback.
+	// Keep lexical bindings so a shadow cannot stand in for the account.
+	bindings := make(map[string]*js.Var)
+	for _, v := range fn.Body.Declared {
+		bindings[string(v.Name())] = v
+	}
+	return &t3CompactDriver{
+		module: m, kind: id, driverKind: t3JSVar(t3JSField(obj, "driverKind")), env: env,
+		bindings: bindings, locals: t3JSBindings(&fn.Body), result: t3JSReturn(&fn.Body),
+	}
 }

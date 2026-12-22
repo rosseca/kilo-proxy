@@ -8,23 +8,42 @@ import (
 	"strings"
 )
 
+// Package-only checks are shared by the installer and the launcher. A
+// disabled provider must not prevent an otherwise compatible update.
+func checkT3CodeProviderSelection(prefs t3CodePreferences, installation t3CodeInstallation) (supported, selected map[string]bool, err error) {
+	if err := validateT3CodePreferences(prefs); err != nil {
+		return nil, nil, err
+	}
+	supported = map[string]bool{}
+	for _, provider := range installation.SupportedProviders {
+		supported[provider.ID] = true
+	}
+	selected = map[string]bool{}
+	for _, id := range prefs.Providers {
+		if !supported[id] {
+			return nil, nil, errors.New("This T3 Code installation does not include the selected " + id + " provider. Update T3 Code before preparing it.")
+		}
+		selected[id] = true
+	}
+	if t3CodeMuseKiloEnabled(prefs) && !installation.MuseKiloSupported {
+		return nil, nil, errors.New("This T3 Code installation cannot isolate the Muse Code Kilo account. Update T3 Code or choose its native Meta account.")
+	}
+	if t3CodeOpenCodeKiloEnabled(prefs) && !installation.OpenCodeKiloSupported {
+		return nil, nil, errors.New("This T3 Code installation cannot isolate the OpenCode Kilo account. Update T3 Code or choose its native account.")
+	}
+	if prefs.OpenCode2 && !installation.OpenCode2Supported {
+		return nil, nil, errors.New("This T3 Code installation does not include the OpenCode 2 runtime. Update T3 Code first.")
+	}
+	return supported, selected, nil
+}
+
 // Optional accounts are native T3 drivers. Their models and authentication are
 // discovered by T3 itself; no Kilo gateway credentials are assigned to them.
 func planT3CodeOptionalProviders(prefs t3CodePreferences, installation t3CodeInstallation, rt clientLaunchRuntime, privateRoot string, verifyVersions ...bool) (map[string]any, error) {
 	prefs = normalizeT3CodePreferences(prefs)
-	if err := validateT3CodePreferences(prefs); err != nil {
+	supported, selected, err := checkT3CodeProviderSelection(prefs, installation)
+	if err != nil {
 		return nil, err
-	}
-	supported := map[string]bool{}
-	for _, provider := range installation.SupportedProviders {
-		supported[provider.ID] = true
-	}
-	selected := map[string]bool{}
-	for _, id := range prefs.Providers {
-		if !supported[id] {
-			return nil, errors.New("This T3 Code installation does not include the selected " + id + " provider. Update T3 Code before preparing it.")
-		}
-		selected[id] = true
 	}
 	result := map[string]any{}
 	if selected[t3CodeKiloACPOption] {
@@ -47,9 +66,6 @@ func planT3CodeOptionalProviders(prefs t3CodePreferences, installation t3CodeIns
 		}
 		environment := t3CodeOptionalProviderEnvironment(rt.home, os.Environ(), rt.platform)
 		if selected[provider.ID] && provider.ID == "muse" {
-			if t3CodeMuseKiloEnabled(prefs) && !installation.MuseKiloSupported {
-				return nil, errors.New("This T3 Code installation cannot isolate the Muse Code Kilo account. Update T3 Code or choose its native Meta account.")
-			}
 			if rt.resolve == nil {
 				return nil, errors.New("Cannot resolve the selected Muse Code executable.")
 			}
@@ -63,14 +79,8 @@ func planT3CodeOptionalProviders(prefs t3CodePreferences, installation t3CodeIns
 			config["binaryPath"] = binary
 		}
 		if selected[provider.ID] && provider.ID == "opencode" {
-			if t3CodeOpenCodeKiloEnabled(prefs) && !installation.OpenCodeKiloSupported {
-				return nil, errors.New("This T3 Code installation cannot isolate the OpenCode Kilo account. Update T3 Code or choose its native account.")
-			}
 			client, major, minimum := "opencode", "1.", "1.14.19"
 			if prefs.OpenCode2 {
-				if !installation.OpenCode2Supported {
-					return nil, errors.New("This T3 Code installation does not include the OpenCode 2 runtime. Update T3 Code first.")
-				}
 				if !packageUpdateAbsolute(privateRoot) || strings.ContainsAny(privateRoot, "\x00\r\n") {
 					return nil, errors.New("Cannot resolve a separate OpenCode 2 profile.")
 				}

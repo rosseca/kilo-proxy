@@ -14,7 +14,7 @@ import (
 
 func TestClientInstallationURLsOnlySupportedCLIs(t *testing.T) {
 	want := map[string]string{
-		"t3-code":     "https://github.com/pingdotgg/t3code/releases/tag/v0.0.45",
+		"t3-code":     "https://github.com/pingdotgg/t3code/releases/latest",
 		"synara":      "https://github.com/Emanuele-web04/synara/releases",
 		"omnigent":    "https://omnigent.ai/quickstart/install",
 		"codex-cli":   "https://developers.openai.com/codex/cli/",

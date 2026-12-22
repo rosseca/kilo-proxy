@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tdewolff/parse/v2/js"
 )
 
 const t3CodeRuntimeRevision = 6
@@ -49,9 +51,36 @@ var t3CodeRuntimeDefaultRow = regexp.MustCompile(`([A-Za-z_$][A-Za-z0-9_$]*)\.pu
 
 var t3CodeRuntimeExplicitDefaultRow = regexp.MustCompile(`([A-Za-z_$][A-Za-z0-9_$]*)\.push\(\{instanceId:([A-Za-z_$][A-Za-z0-9_$]*),explicitInstance:([A-Za-z_$][A-Za-z0-9_$]*),driver:([A-Za-z_$][A-Za-z0-9_$]*),isDefault:!0,isDirty:([A-Za-z_$][A-Za-z0-9_$]*)\}\)`)
 
+// The minified source gives us exact edit offsets. Require the actual push
+// and settings lookup to refer to the same binding in the parsed module, so
+// an example in a string or comment cannot identify an unrelated chunk.
+func t3CodeProviderRowBound(source []byte, row, settings string) bool {
+	m := t3JSModule{source: source}
+	if !m.parse() {
+		return false
+	}
+	var selected *js.Var
+	lookups := make(map[*js.Var]bool)
+	js.Walk(t3JSVisit(func(n js.INode) bool {
+		switch v := n.(type) {
+		case *js.IndexExpr:
+			if v.Optional && t3JSCode(v.X) == settings+".providerInstances" {
+				lookups[t3JSVar(v.Y)] = true
+			}
+		case *js.CallExpr:
+			id := t3JSVar(t3JSField(t3JSArg(v, 0), "instanceId"))
+			if id != nil && strings.ReplaceAll(t3JSCode(v), " ", "") == row {
+				selected = id
+			}
+		}
+		return true
+	}), m.tree)
+	return selected != nil && lookups[selected]
+}
+
 func patchT3CodeProvidersAsset(source []byte) ([]byte, error) {
-	matches := t3CodeRuntimeDefaultRow.FindAllSubmatchIndex(source, -1)
-	explicitMatches := t3CodeRuntimeExplicitDefaultRow.FindAllSubmatchIndex(source, -1)
+	matches := t3CodeRuntimeDefaultRow.FindAllSubmatchIndex(source, 2)
+	explicitMatches := t3CodeRuntimeExplicitDefaultRow.FindAllSubmatchIndex(source, 2)
 	if len(matches)+len(explicitMatches) != 1 {
 		return nil, errors.New("This T3 Code Providers interface has an incompatible account-list contract.")
 	}
@@ -71,8 +100,8 @@ func patchT3CodeProvidersAsset(source []byte) ([]byte, error) {
 		// Bind that exact optional instance to its settings lookup before patching.
 		lookupPattern = `(?:^|[,;])` + regexp.QuoteMeta(instance) + `=` + lookupPattern
 	}
-	lookup := regexp.MustCompile(lookupPattern).FindAllSubmatch(source[start:m[0]], -1)
-	if len(lookup) != 1 {
+	lookup := regexp.MustCompile(lookupPattern).FindAllSubmatch(source[start:m[0]], 2)
+	if len(lookup) != 1 || !t3CodeProviderRowBound(source, string(source[m[0]:m[1]]), string(lookup[0][1])) {
 		return nil, errors.New("Cannot verify the private T3 Code account-list settings lookup.")
 	}
 	settings := string(lookup[0][1])
@@ -372,8 +401,9 @@ func patchT3CodeModelsCardWithMuse(source []byte, policy map[string][]string, in
 	return append(result, source[m[1]:]...), nil
 }
 
-// T3 can bundle the Models card in the Providers route or its imported dialog chunk.
-var t3CodeRuntimeModelsCardImport = regexp.MustCompile(`\bimport\s*\{[^;\r\n]*\}\s*from\s*["']\./(AddProviderInstanceDialog-[A-Za-z0-9_-]+\.js)["']\s*;`)
+// Follow static sibling imports. The bundler can rename the dialog without
+// changing the Models card. A second matching import is ambiguous.
+var t3CodeRuntimeModelsCardImport = regexp.MustCompile(`\bimport\s*\{[^;{}\r\n]*\}\s*from\s*(["'])\./([A-Za-z0-9_$-][A-Za-z0-9_.$-]*\.js)(["'])\s*;`)
 
 func t3CodeRuntimeModelsCardAsset(files map[string][]byte, providersAsset string) (string, error) {
 	source := files[providersAsset]
@@ -381,13 +411,25 @@ func t3CodeRuntimeModelsCardAsset(files map[string][]byte, providersAsset string
 	if t3CodeRuntimeModelsCard.MatchString(code) {
 		return providersAsset, nil
 	}
-	imports := t3CodeRuntimeModelsCardImport.FindAllSubmatchIndex(source, -1)
-	if len(imports) == 1 {
-		match := imports[0]
-		name := "assets/" + string(source[match[2]:match[3]])
-		if strings.HasPrefix(code[match[0]:], "import") && t3CodeRuntimeModelsCard.MatchString(t3CodeContractCode(string(files[name]))) {
-			return name, nil
+	var candidate string
+	checked := map[string]bool{}
+	for _, match := range t3CodeRuntimeModelsCardImport.FindAllSubmatchIndex(source, -1) {
+		if !strings.HasPrefix(code[match[0]:], "import") || source[match[2]] != source[match[6]] {
+			continue
 		}
+		name := "assets/" + string(source[match[4]:match[5]])
+		if _, seen := checked[name]; !seen {
+			checked[name] = bytes.Contains(files[name], []byte("liveModels:")) && t3CodeRuntimeModelsCard.MatchString(t3CodeContractCode(string(files[name])))
+		}
+		if checked[name] {
+			if candidate != "" {
+				return "", errors.New("Ambiguous T3 Code Models settings interface.")
+			}
+			candidate = name
+		}
+	}
+	if candidate != "" {
+		return candidate, nil
 	}
 	return "", errors.New("This T3 Code Models settings interface has an incompatible contract.")
 }
@@ -460,18 +502,32 @@ func t3CodeRuntimeWebArchive(executable, platform string) (*t3CodeArchive, error
 	return archive, nil
 }
 
-// Electron can put fonts and 3D assets beside app.asar instead of inside it.
+// The same office resources can be inside app.asar or in app.asar.unpacked,
+// depending on the Electron packager. Never decompress or run them here.
+func t3CodeOfficeAsset(name string) (mediaType, magic string) {
+	switch path.Ext(name) {
+	case ".wasm":
+		return "application/wasm", "\x00asm\x01\x00\x00\x00"
+	case ".zst":
+		return "application/zstd", "\x28\xb5\x2f\xfd"
+	}
+	return "", ""
+}
+
 // Only copy these public resources with the size and SHA-256 from the ASAR index.
 func readT3CodeUnpackedWebAsset(archive *t3CodeArchive, name string, entry t3CodeASAREntry) ([]byte, error) {
-	if path.Dir(name) != "assets" || !t3CodeRuntimeSafeAsset(name) ||
+	if !entry.Unpacked || path.Dir(name) != "assets" || !t3CodeRuntimeSafeAsset(name) ||
 		entry.Link != "" || entry.Offset != "" || entry.Size < 1 || entry.Size > t3CodeRuntimeFileLimit ||
 		entry.Integrity == nil || entry.Integrity.Algorithm != "SHA256" || !managedToolCatalogSHA256.MatchString(entry.Integrity.Hash) {
 		return nil, nilAssetError()
 	}
-	switch path.Ext(name) {
-	case ".otf", ".ttf", ".woff", ".woff2", ".glb":
-	default:
-		return nil, nilAssetError()
+	_, magic := t3CodeOfficeAsset(name)
+	if magic == "" {
+		switch path.Ext(name) {
+		case ".otf", ".ttf", ".woff", ".woff2", ".glb":
+		default:
+			return nil, nilAssetError()
+		}
 	}
 	unpacked := archive.file.Name() + ".unpacked"
 	relative := filepath.FromSlash("apps/server/dist/client/" + name)
@@ -497,7 +553,7 @@ func readT3CodeUnpackedWebAsset(archive *t3CodeArchive, name string, entry t3Cod
 		return nil, nilAssetError()
 	}
 	data, err := io.ReadAll(io.LimitReader(file, entry.Size+1))
-	if err != nil || int64(len(data)) != entry.Size || openDesignHash(data) != entry.Integrity.Hash {
+	if err != nil || int64(len(data)) != entry.Size || !bytes.HasPrefix(data, []byte(magic)) || openDesignHash(data) != entry.Integrity.Hash {
 		return nil, nilAssetError()
 	}
 	return data, nil
@@ -543,6 +599,12 @@ func t3CodeRuntimeWebFiles(archive *t3CodeArchive) (map[string][]byte, error) {
 				data, err = readT3CodeUnpackedWebAsset(archive, relative, child)
 			} else {
 				data, err = archive.read("apps/server/dist/client/"+relative, t3CodeRuntimeFileLimit)
+				if _, magic := t3CodeOfficeAsset(relative); magic != "" {
+					if !bytes.HasPrefix(data, []byte(magic)) || child.Integrity != nil &&
+						(child.Integrity.Algorithm != "SHA256" || openDesignHash(data) != child.Integrity.Hash) {
+						return nilAssetError()
+					}
+				}
 			}
 			if err != nil {
 				return nilAssetError()
@@ -586,6 +648,69 @@ func prepareT3CodeRuntimeWithModelDefaults(privateRoot, executable, platform str
 	return prepareT3CodeRuntimeWithMuse(privateRoot, executable, platform, input, requestedDefaults, variants, t3CodeMuseRuntimePolicy{})
 }
 
+// Build the same web assets in memory for launch and for a staged update.
+// No runtime directory is published until all contracts have been checked.
+func buildT3CodeRuntimeAssets(executable, platform string, installation t3CodeInstallation, policy map[string][]string, defaults map[string]string, variants map[string][]string, muse t3CodeMuseRuntimePolicy) (t3CodePrivateRuntime, map[string][]byte, error) {
+	archive, err := t3CodeRuntimeWebArchive(executable, platform)
+	if err != nil {
+		return t3CodePrivateRuntime{}, nil, err
+	}
+	defer archive.file.Close()
+	files, err := t3CodeRuntimeWebFiles(archive)
+	if err != nil {
+		return t3CodePrivateRuntime{}, nil, err
+	}
+	result := t3CodePrivateRuntime{Revision: t3CodeRuntimeRevision, SourceDigest: installation.SourceDigest, SourceArchive: archive.file.Name(), ModelAllowlist: policy, ModelDefaults: defaults, OpenCodeVariants: variants, MuseReasoningLevels: muse.Levels, MuseReasoningDefaults: muse.Defaults, Files: map[string]string{}, SourceFiles: map[string]string{}}
+	for name, data := range files {
+		result.SourceFiles[name] = openDesignHash(data)
+		// Locate the account list by its unique executable row, independent
+		// of the route name and chunk hash. Verify the settings lookup below.
+		if path.Dir(name) == "assets" && strings.HasSuffix(name, ".js") && bytes.Contains(data, []byte("isDefault:!0,isDirty:")) {
+			if !t3CodeRuntimeDefaultRow.Match(data) && !t3CodeRuntimeExplicitDefaultRow.Match(data) {
+				continue
+			}
+			if result.ProvidersAsset != "" {
+				return t3CodePrivateRuntime{}, nil, errors.New("Ambiguous T3 Code Providers interface assets.")
+			}
+			patched, err := patchT3CodeProvidersAsset(data)
+			if err != nil {
+				return t3CodePrivateRuntime{}, nil, err
+			}
+			files[name], result.ProvidersAsset = patched, name
+		}
+	}
+	if result.ProvidersAsset == "" {
+		return t3CodePrivateRuntime{}, nil, errors.New("Cannot locate the installed T3 Code Providers interface.")
+	}
+	if len(policy) > 0 {
+		cardAsset, err := t3CodeRuntimeModelsCardAsset(files, result.ProvidersAsset)
+		if err != nil {
+			return t3CodePrivateRuntime{}, nil, err
+		}
+		files[cardAsset], err = patchT3CodeModelsCardWithMuse(files[cardAsset], policy, defaults, variants, muse)
+		if err != nil {
+			return t3CodePrivateRuntime{}, nil, err
+		}
+		for name, data := range files {
+			if !strings.HasPrefix(name, "assets/") || !strings.HasSuffix(name, ".js") || !t3CodeRuntimeModelsProjection.Match(data) {
+				continue
+			}
+			if result.ModelsAsset != "" {
+				return t3CodePrivateRuntime{}, nil, errors.New("Ambiguous T3 Code instance model projection assets.")
+			}
+			patched, err := patchT3CodeModelsProjectionWithMuse(data, policy, defaults, variants, muse)
+			if err != nil {
+				return t3CodePrivateRuntime{}, nil, err
+			}
+			files[name], result.ModelsAsset = patched, name
+		}
+		if result.ModelsAsset == "" {
+			return t3CodePrivateRuntime{}, nil, errors.New("Cannot locate the installed T3 Code instance model projection.")
+		}
+	}
+	return result, files, nil
+}
+
 func prepareT3CodeRuntimeWithMuse(privateRoot, executable, platform string, input map[string][]string, requestedDefaults map[string]string, variantInput map[string][]string, requestedMuse t3CodeMuseRuntimePolicy) (t3CodePrivateRuntime, error) {
 	var result t3CodePrivateRuntime
 	policy, err := normalizeT3CodeRuntimeModelAllowlist(input)
@@ -608,59 +733,9 @@ func prepareT3CodeRuntimeWithMuse(privateRoot, executable, platform string, inpu
 	if err != nil {
 		return result, err
 	}
-	archive, err := t3CodeRuntimeWebArchive(executable, platform)
+	result, files, err := buildT3CodeRuntimeAssets(executable, platform, installation, policy, defaults, variants, muse)
 	if err != nil {
-		return result, err
-	}
-	defer archive.file.Close()
-	files, err := t3CodeRuntimeWebFiles(archive)
-	if err != nil {
-		return result, err
-	}
-	result = t3CodePrivateRuntime{Revision: t3CodeRuntimeRevision, SourceDigest: installation.SourceDigest, SourceArchive: archive.file.Name(), ModelAllowlist: policy, ModelDefaults: defaults, OpenCodeVariants: variants, MuseReasoningLevels: muse.Levels, MuseReasoningDefaults: muse.Defaults, Files: map[string]string{}, SourceFiles: map[string]string{}}
-	for name, data := range files {
-		result.SourceFiles[name] = openDesignHash(data)
-		isProvidersAsset := strings.HasPrefix(name, "assets/settings.providers-") ||
-			strings.HasPrefix(name, "assets/_chat.settings.providers-")
-		if isProvidersAsset && strings.HasSuffix(name, ".js") {
-			if result.ProvidersAsset != "" {
-				return t3CodePrivateRuntime{}, errors.New("Ambiguous T3 Code Providers interface assets.")
-			}
-			patched, err := patchT3CodeProvidersAsset(data)
-			if err != nil {
-				return t3CodePrivateRuntime{}, err
-			}
-			files[name], result.ProvidersAsset = patched, name
-		}
-	}
-	if result.ProvidersAsset == "" {
-		return t3CodePrivateRuntime{}, errors.New("Cannot locate the installed T3 Code Providers interface.")
-	}
-	if len(policy) > 0 {
-		cardAsset, err := t3CodeRuntimeModelsCardAsset(files, result.ProvidersAsset)
-		if err != nil {
-			return t3CodePrivateRuntime{}, err
-		}
-		files[cardAsset], err = patchT3CodeModelsCardWithMuse(files[cardAsset], policy, defaults, variants, muse)
-		if err != nil {
-			return t3CodePrivateRuntime{}, err
-		}
-		for name, data := range files {
-			if !strings.HasPrefix(name, "assets/") || !strings.HasSuffix(name, ".js") || !t3CodeRuntimeModelsProjection.Match(data) {
-				continue
-			}
-			if result.ModelsAsset != "" {
-				return t3CodePrivateRuntime{}, errors.New("Ambiguous T3 Code instance model projection assets.")
-			}
-			patched, err := patchT3CodeModelsProjectionWithMuse(data, policy, defaults, variants, muse)
-			if err != nil {
-				return t3CodePrivateRuntime{}, err
-			}
-			files[name], result.ModelsAsset = patched, name
-		}
-		if result.ModelsAsset == "" {
-			return t3CodePrivateRuntime{}, errors.New("Cannot locate the installed T3 Code instance model projection.")
-		}
+		return t3CodePrivateRuntime{}, err
 	}
 	identity := t3CodeRuntimeIdentity(result)
 	cache := filepath.Join(privateRoot, "runtime-web")
@@ -898,7 +973,10 @@ func startT3CodeRuntimeAssets(runtime t3CodePrivateRuntime) (*t3CodeRuntimeAsset
 			http.Error(w, "Private interface asset unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		kind := mime.TypeByExtension(path.Ext(name))
+		kind, _ := t3CodeOfficeAsset(name)
+		if kind == "" {
+			kind = mime.TypeByExtension(path.Ext(name))
+		}
 		if kind == "" {
 			kind = "application/octet-stream"
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -73,6 +74,8 @@ func TestT3CodeRuntimeProviderAssetNames(t *testing.T) {
 	}{
 		{name: "legacy route", assets: []string{legacy}},
 		{name: "chat route", assets: []string{chat}},
+		{name: "renamed route", assets: []string{"assets/chunk-DifferentName.js"}},
+		{name: "second route renamed", assets: []string{chat, "assets/chunk-DifferentName.js"}, wantError: "Ambiguous T3 Code Providers interface assets."},
 		{name: "ambiguous routes", assets: []string{legacy, chat}, wantError: "Ambiguous T3 Code Providers interface assets."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -122,6 +125,33 @@ func TestT3CodeRuntimeModelsCardAsset(t *testing.T) {
 				t.Fatalf("Models card asset = %q, %v; want %q", got, err, test.want)
 			}
 		})
+	}
+}
+
+func TestT3CodeRuntimeModelsCardFollowsRenamedStaticImport(t *testing.T) {
+	const route = "assets/route.js"
+	const card = "assets/accounts.models-Next.js"
+	const other = "assets/other.js"
+	const use = `import{c as card}from"./accounts.models-Next.js";`
+	const extra = `import{a}from"./other.js";`
+	files := map[string][]byte{route: []byte(use + extra + t3CodeRuntimeFixturePanel), card: []byte(t3CodeRuntimeFixtureProvidersSource), other: []byte("/* " + t3CodeRuntimeFixtureProvidersSource + " */")}
+	if got, err := t3CodeRuntimeModelsCardAsset(files, route); err != nil || got != card {
+		t.Fatalf("renamed dialog = %q, %v", got, err)
+	}
+	files[other] = files[card]
+	if _, err := t3CodeRuntimeModelsCardAsset(files, route); err == nil {
+		t.Fatal("two imported model cards were accepted")
+	}
+	for _, invalid := range []string{"// " + use, strings.Replace(use, "./", "../", 1), strings.Replace(use, "./", "https://example.invalid/", 1)} {
+		files[route] = []byte(invalid)
+		if _, err := t3CodeRuntimeModelsCardAsset(files, route); err == nil {
+			t.Fatalf("invalid import accepted: %s", invalid)
+		}
+	}
+	for _, invalid := range []string{"/* " + t3CodeRuntimeFixturePanel + " */", "'" + t3CodeRuntimeFixturePanel + "'"} {
+		if _, err := patchT3CodeProvidersAsset([]byte(invalid)); err == nil {
+			t.Fatal("commented or quoted account list accepted")
+		}
 	}
 }
 
@@ -343,6 +373,91 @@ func TestT3CodeRuntimeUnpackedWebAssets(t *testing.T) {
 	}
 }
 
+func TestT3CodeRuntimeOfficeAssetsAcrossLayouts(t *testing.T) {
+	// T3 ships identical office binaries packed on Linux and unpacked on macOS.
+	// Validate the transport bytes as-is; the proxy must never inflate a font.
+	const client = "apps/server/dist/client/"
+	for _, tc := range []struct {
+		name, mediaType string
+		data            []byte
+	}{
+		{"docx_edit_bg-hash.wasm", "application/wasm", []byte("\x00asm\x01\x00\x00\x00")},
+		{"Office-Regular.ttf-next.zst", "application/zstd", []byte("\x28\xb5\x2f\xfd\x20\x01\x09\x00\x00A")},
+		{"Office-Bold.otf-next.zst", "application/zstd", []byte("\x28\xb5\x2f\xfd\x20\x01\x09\x00\x00B")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			archivePath := filepath.Join(t.TempDir(), "app.asar")
+			name := "assets/" + tc.name
+			if kind, _ := t3CodeOfficeAsset(name); kind != tc.mediaType {
+				t.Fatalf("unexpected media type %q", kind)
+			}
+			writeT3CodeFixtureASAR(t, archivePath, map[string][]byte{
+				client + "index.html": []byte("<html></html>"),
+				client + name:         tc.data,
+			})
+			archive, err := t3CodeOpenASAR(archivePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer archive.file.Close()
+			entries := archive.tree.Files["apps"].Files["server"].Files["dist"].Files["client"].Files["assets"].Files
+			entry := entries[tc.name]
+			entry.Integrity = &t3CodeASARIntegrity{Algorithm: "SHA256", Hash: openDesignHash(tc.data)}
+			check := func(label string, valid bool) {
+				t.Helper()
+				entries[tc.name] = entry
+				files, err := t3CodeRuntimeWebFiles(archive)
+				if valid {
+					if err != nil || !bytes.Equal(files[name], tc.data) {
+						t.Errorf("%s: asset missing or changed: %v", label, err)
+					}
+				} else if err == nil {
+					t.Errorf("%s: accepted invalid asset", label)
+				}
+			}
+			check("packed", true)
+			entry.Integrity.Hash = strings.Repeat("0", 64)
+			check("packed with wrong digest", false)
+			entry.Integrity.Hash = openDesignHash(tc.data)
+			entry.Unpacked, entry.Offset = true, ""
+			target := filepath.Join(archivePath+".unpacked", filepath.FromSlash(client+name))
+			if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, tc.data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			check("unpacked", true)
+			if _, err := archive.read(client+name, t3CodeRuntimeFileLimit); err == nil {
+				t.Fatal("unpacked resource reached general ASAR reader")
+			}
+			if _, err := readT3CodeUnpackedWebAsset(archive, "assets/../"+name, entry); err == nil {
+				t.Fatal("traversal accepted")
+			}
+			entry.Link = name
+			check("linked index entry", false)
+			entry.Link = ""
+			entry.Offset = "0"
+			check("unpacked with offset", false)
+			entry.Offset = ""
+			entry.Integrity = nil
+			check("missing integrity metadata", false)
+			entry.Integrity = &t3CodeASARIntegrity{Algorithm: "SHA256", Hash: openDesignHash(tc.data)}
+			entry.Size++
+			check("wrong size", false)
+			entry.Size--
+			entry.Integrity.Hash = strings.Repeat("0", 64)
+			check("wrong digest", false)
+			bad := bytes.Repeat([]byte("X"), len(tc.data))
+			if err := os.WriteFile(target, bad, 0600); err != nil {
+				t.Fatal(err)
+			}
+			entry.Integrity.Hash = openDesignHash(bad)
+			check("valid digest but invalid header", false)
+		})
+	}
+}
+
 func TestT3CodeRuntimeAssetServerIsBoundedAndCloses(t *testing.T) {
 	_, _, record := t3CodeRuntimeSynthetic(t, runtime.GOOS)
 	assets, err := startT3CodeRuntimeAssets(record)
@@ -417,8 +532,8 @@ func TestT3CodeOfficialPrivateRuntimeMetadata(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	record, err := prepareT3CodeRuntime(root, binary, "macos", map[string][]string{t3CodeClaudeProxyID: {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"}, t3CodeCodexProxyID: {"gpt-5.5"}})
-	if err != nil || !t3CodeRuntimeReady(record, binary, "macos") {
+	record, err := prepareT3CodeRuntime(root, binary, runtime.GOOS, map[string][]string{t3CodeClaudeProxyID: {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"}, t3CodeCodexProxyID: {"gpt-5.5"}})
+	if err != nil || !t3CodeRuntimeReady(record, binary, runtime.GOOS) {
 		t.Fatal(record, err)
 	}
 	if value := os.Getenv("KILO_TEST_T3_RUNTIME_OUTPUT"); value != "" {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -78,21 +80,66 @@ func TestT3CodeKiloInstalledPackageContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !installation.OpenCodeKiloSupported || !installation.MuseKiloSupported {
-		t.Fatalf("official T3 package lacks scoped accounts: OpenCode=%v Muse=%v", installation.OpenCodeKiloSupported, installation.MuseKiloSupported)
+	t.Logf("T3 %s: drivers=%v OpenCode2=%v shared OpenCode=%v shared Muse=%v macOS Connect=%v", installation.Version, installation.SupportedProviders, installation.OpenCode2Supported, installation.OpenCodeKiloSupported, installation.MuseKiloSupported, installation.MacConnectProfile)
+	if version := os.Getenv("KILO_TEST_T3_VERSION"); version != "" && installation.Version != version {
+		t.Errorf("release %q contains T3 %q", version, installation.Version)
 	}
-	if installation.Version == "0.1.15" || installation.Version == "0.1.16" {
-		for _, id := range []string{"cursor", "opencode", "antigravity", "muse", "pi", t3CodeKiloACPOption} {
-			found := false
-			for _, provider := range installation.SupportedProviders {
-				found = found || provider.ID == id
-			}
-			if !found {
-				t.Errorf("published stable package lost provider %q", id)
-			}
+	channel := managedToolReleaseChannel(installation.Version)
+	if expected := os.Getenv("KILO_TEST_T3_CHANNEL"); expected != "" && channel != expected {
+		t.Errorf("expected channel %q, package is %q", expected, channel)
+	}
+	if !installation.OpenCodeKiloSupported || !installation.MuseKiloSupported {
+		t.Errorf("official T3 package lacks scoped accounts: OpenCode=%v Muse=%v", installation.OpenCodeKiloSupported, installation.MuseKiloSupported)
+	}
+	for _, id := range []string{"cursor", "opencode", "antigravity", "muse", "pi", t3CodeKiloACPOption} {
+		found := false
+		for _, provider := range installation.SupportedProviders {
+			found = found || provider.ID == id
 		}
-		if !installation.OpenCode2Supported {
-			t.Error("published stable package lost OpenCode 2")
+		if !found {
+			t.Errorf("published package lost provider %q", id)
+		}
+	}
+	if !installation.OpenCode2Supported {
+		t.Error("published package lost OpenCode 2")
+	}
+	if runtime.GOOS == "darwin" && !installation.MacConnectProfile {
+		t.Error("cannot isolate the macOS Connect profile")
+	}
+	if meta := os.Getenv("KILO_TEST_T3_METADATA"); meta != "" {
+		checkT3ReleaseCatalog(t, meta, installation.Version, channel)
+	}
+	prefs := normalizeT3CodePreferences(t3CodePreferences{})
+	prefs.Providers = []string{"antigravity", "cursor", t3CodeKiloACPOption, "muse", "opencode", "pi"}
+	prefs.OpenCodeConnection, prefs.MuseConnection, prefs.OpenCode2 = "kilo", "kilo", true
+	if err := checkT3CodeUpdate(executable, runtime.GOOS, prefs); err != nil {
+		t.Errorf("staged T3 update incompatible with shared accounts: %v", err)
+	}
+}
+
+// Use the same release metadata as the package check. Both architectures and
+// both desktop catalogs must still be discoverable without any live requests.
+func checkT3ReleaseCatalog(t *testing.T, path, version, channel string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "https://api.github.com/repos/pingdotgg/t3code/releases/latest"
+	if channel != "stable" {
+		url = "https://api.github.com/repos/pingdotgg/t3code/releases?per_page=100&page=1"
+		data, err = json.Marshal([]json.RawMessage{data})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog := managedToolTestCatalog(t, map[string][]byte{url: data})
+	for _, platform := range []string{"darwin", "linux"} {
+		for _, arch := range []string{"arm64", "amd64"} {
+			release, err := catalog.Latest(context.Background(), "t3-code", platform, arch, channel)
+			if err != nil || release.Version != version || release.Channel != channel {
+				t.Errorf("%s/%s cannot install T3 %s: got %q, error %v", platform, arch, version, release.Version, err)
+			}
 		}
 	}
 }
